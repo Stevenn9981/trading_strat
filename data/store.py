@@ -87,13 +87,19 @@ def status() -> dict:
     files = list(cfg.PRICE_DIR.glob("*.parquet"))
     upd = fetcher.last_update()
     last_date = None
+    symbols = len(files)
     if ADJ.exists():
         try:
-            last_date = str(pd.read_parquet(ADJ).index.max().date())
+            panel = pd.read_parquet(ADJ)
+            last_date = str(panel.index.max().date())
+            # 云端不部署单标的缓存，改为按面板列数报告标的数
+            if not symbols:
+                symbols = len(panel.columns)
         except Exception:  # noqa: BLE001
             pass
     return {
-        "cached_symbols": len(files),
+        "cached_symbols": symbols,
+        "local_price_files": len(files),
         "panel_date": last_date,
         "last_update": upd.get("finished"),
         "last_update_ok": upd.get("ok"),

@@ -25,13 +25,14 @@ jobs:
           python-version: '3.12'
 
       - name: 安装运行依赖
-        # 只装数据更新所需依赖；streamlit / plotly / lxml 仅供本地界面，Actions 不需要
+        # 只装数据更新所需依赖；streamlit / plotly / lxml 由 Streamlit Cloud 从 requirements.txt 安装
         run: |
           python -m pip install --upgrade pip
           pip install "pandas>=2.0" "numpy>=1.24" "requests>=2.31" "pyarrow>=14.0"
 
       - name: 拉取行情、重算回测并推进模拟盘
-        # 行情 parquet 不入库（避免仓库膨胀），因此每次在干净 runner 上重新拉取近 5 年日线
+        # 单标的 prices/ 不入库，因此每次在干净 runner 上重新拉近 5 年日线；
+        # 生成的 panel_*.parquet 要入库，供 Streamlit Cloud 读取
         run: python daily_update.py
 
       - name: 生成静态日报页面
@@ -42,7 +43,7 @@ jobs:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           git add docs/index.html reports/latest.json data_cache/last_update.json \
-                  paper/state.json paper/nav.csv
+                  data_cache/panel_*.parquet paper/state.json paper/nav.csv
           if [ -f paper/trades.csv ]; then git add paper/trades.csv; fi
           if git diff --cached --quiet; then
             echo "无变化，跳过提交"

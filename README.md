@@ -49,14 +49,18 @@ streamlit run app.py --server.port 8501
   `daily_update.py --refresh-universe`，并把 3 套策略 × 双周/月度 × 无入金/每月入金 $1,000 的结果写入 `reports/latest.json`。
   侧栏按钮更新行情与模拟盘，不重写日报。
 
-## 部署到 GitHub（Pages + Actions）
+## 部署到 Streamlit Community Cloud + GitHub Actions
 
-**限制**：`app.py` 是 Streamlit 应用，需要 Python 运行时；GitHub Pages 只托管静态文件，不能直接运行它。仓库因此提供两条路径：
+`app.py` 是 Streamlit 应用，需要 Python 运行时，GitHub Pages 无法直接托管。当前方案：**代码与数据都在 GitHub 仓库，应用部署在 Streamlit Community Cloud，每天由 GitHub Actions 更新数据并触发云端重载**。
 
-| 目标 | 做法 |
+| 组件 | 作用 |
 | --- | --- |
-| 全 GitHub 托管（默认） | Actions 每天生成 `docs/index.html` 静态日报，Pages 从 `main` 分支 `/docs` 发布 |
-| 保留 Streamlit 交互界面 | 同一仓库部署到 Streamlit Community Cloud（入口 `app.py`），代码仍由 GitHub 托管；需按下文补齐行情缓存 |
+| `app.py` + `requirements.txt` | Cloud 的应用入口与依赖；行情源免费无 key，无需 Secrets |
+| `.github/workflows/daily-update.yml` | 每天拉行情、重算回测、推进模拟盘、写回仓库 |
+| `data_cache/panel_*.parquet` | **必须入库**：云端 `store.load_panel()` 只读面板，缺了界面会报「行情面板不可用」 |
+| `reports/latest.json`, `paper/state.json`, `paper/nav.csv` | 日报与模拟盘账簿，持续累积 |
+| `data_cache/prices/` | 不入库；Actions 每次在干净环境重新拉近 5 年日线后再构建面板 |
+| `docs/index.html` | 可选：静态日报，不需要可不启用 Pages |
 
 ### 一次性配置
 
@@ -72,30 +76,30 @@ git push -u origin main
 ```
 
 2. 仓库 **Settings → Actions → General → Workflow permissions** 选 **Read and write permissions** 并保存；否则 workflow 里的 `git push` 会返回 403。
-3. **Settings → Pages → Build and deployment** 选 **Deploy from a branch**，分支 `main`、目录 `/docs`，保存后访问 `https://<用户名>.github.io/<仓库名>/`。
-4. **Actions → 每日行情与日报更新 → Run workflow** 手动跑一次验证，日志里应看到 49 只标的更新成功。
+3. 打开 [share.streamlit.io](https://share.streamlit.io) → **New app** → 选该仓库、`main` 分支、Main file path `app.py` → Advanced settings 选 Python 3.12 → **Deploy**。依赖由 `requirements.txt` 自动安装。注意：workflow 假定 `trading_strat` 是仓库根。
+4. **Actions → 每日行情与日报更新 → Run workflow** 手动跑一次：日志应显示 49 只标的更新成功，提交里应包含 `data_cache/panel_*.parquet`。
+5. 打开 Cloud 应用，侧栏「数据状态」应显示行情日期与 49 个标的；若仍是旧数据，在 Cloud 应用菜单点 **Reboot**。
 
 ### 每天发生了什么
 
 - `.github/workflows/daily-update.yml` 的 `cron: '0 22 * * 1-5'` 是 UTC 周一至周五 22:00，即北京时间周二至周六 06:00（美股收盘后），与本地任务口径一致。GitHub 定时任务在高峰时段可能延迟数十分钟，不保证准点；也支持 `workflow_dispatch` 手动触发。
-- 流程：安装 `pandas / numpy / requests / pyarrow` → `python daily_update.py`（重拉 49 只 ETF 近 5 年日线 → 构建面板 → 3 策略 × 双周/月度 × 无入金/月入金 $1,000 回测 → 推进模拟盘 → 写 `reports/latest.json`）→ `python build_site.py`（生成 `docs/index.html`）→ 提交 `docs/index.html`、`reports/latest.json`、`data_cache/last_update.json`、`paper/state.json`、`paper/nav.csv`（以及可能存在的 `paper/trades.csv`）。
-- push 后 Pages 自动发布；`GITHUB_TOKEN` 发起的 push 不会再次触发 workflow，因此不会循环。无文件变化时跳过提交。
+- 流程：安装 `pandas / numpy / requests / pyarrow` → `python daily_update.py`（重拉 49 只 ETF 近 5 年日线 → 构建面板 → 3 策略 × 双周/月度 × 无入金/月入金 $1,000 回测 → 推进模拟盘 → 写 `reports/latest.json`）→ `python build_site.py` → 提交 `data_cache/panel_*.parquet`、`docs/index.html`、`reports/latest.json`、`data_cache/last_update.json`、`paper/state.json`、`paper/nav.csv`（以及可能存在的 `paper/trades.csv`）。无文件变化时跳过提交。
+- push 到 `main` 后 Streamlit Cloud 会自动重新部署/重载（通常几分钟内）；`GITHUB_TOKEN` 发起的 push 不会再次触发 Actions workflow，因此不会循环。
+- **云端是只读数据**：侧栏「更新今日行情」与「模拟交易 → 保存并重建模拟盘」只写当前容器，重启后丢失，界面会给出提示；持久化只靠 Actions。云端没有单标的缓存时，`store.status()` 按面板列数报告标的数。
 - 启用云端更新后，建议停掉本地 6 点 cron 和 IDE 自动任务，避免两边重复抓取与推进模拟盘。
 
-### 为什么行情缓存不入库
+### 仓库体积
 
-`data_cache/prices/*.parquet` 与 `data_cache/panel_*.parquet` 合计约 4 MB，且每次更新都会整体重写；每天提交会让仓库一年增长约 1 GB。因此 `.gitignore` 排除了它们，Actions 每次在干净环境重新拉取近 5 年日线（约 1–3 分钟），而日报与模拟盘状态仍持续累积在仓库中。
+面板约 1.35 MB 且每次更新整体重写，一年约 250 个交易日会增加 300–350 MB；GitHub 建议仓库保持在 1 GB 以内，长期使用可定期清理历史，或改为只提交 `reports/latest.json` 并让应用启动时自行拉取行情。若还需要在云端跑依赖单标的缓存的研究脚本，可去掉 `.gitignore` 中的 `data_cache/prices/` 并在 workflow 的 `git add` 中加 `data_cache/prices/`，代价是每天再多约 2.8 MB。
 
-若要让 Streamlit Community Cloud 也能打开交互界面：去掉 `.gitignore` 中的 `data_cache/` 两行并在 workflow 的 `git add` 中加上 `data_cache/`，或让 `app.py` 在缓存缺失时自动调用 `fetcher.update_prices`；否则界面会因缺少价格面板而失败。
+### 可选：GitHub Pages 静态日报
 
-### 本地预览静态日报
+`build_site.py` 从 `reports/latest.json` 生成 `docs/index.html`（无外部依赖，可离线打开）。若也想要一个轻量公开页面：**Settings → Pages → Deploy from a branch** → `main` / `/docs`。本地预览：
 
 ```bash
 python build_site.py                       # 从 reports/latest.json 重新生成 docs/index.html
 python -m http.server 8000 --directory docs
 ```
-
-`build_site.py` 只用标准库，页面自带样式、内嵌数据与交互脚本（入金场景切换、持仓选择），无外部 CDN 依赖，也可直接双击打开 `docs/index.html`。
 
 ## 保留的三种策略
 

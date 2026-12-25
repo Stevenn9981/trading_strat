@@ -195,6 +195,9 @@ with st.sidebar:
         st.success(f"更新完成：成功 {r['ok']} / {r['symbols']}，失败 {len(r['failed'])}")
         st.rerun()
     st.caption("每日收盘后由自动任务执行 `daily_update.py` 刷新行情与回测结果。")
+    if status["local_price_files"] == 0:
+        st.caption("云端只读模式：单标的行情缓存在容器中不持久；此处「更新今日行情」与模拟盘重建只影响当前会话，"
+                   "持久化数据以 GitHub Actions 每日写回仓库的面板与账簿为准。")
 
 # ------------------------------------------------------------------ 主区
 result, signal = cached_evaluate(key, json.dumps(p, sort_keys=True, default=str))
