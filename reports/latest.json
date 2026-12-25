@@ -6,12 +6,12 @@
     "sources": {
       "stockanalysis": 49
     },
-    "started": "2026-12-25T18:07:03.259163",
-    "finished": "2026-12-25T18:07:23.992260",
+    "started": "2026-12-25T18:26:24.724538",
+    "finished": "2026-12-25T18:26:47.745195",
     "symbols": 49
   },
   "failed": [],
-  "generated_at": "2026-12-25T18:07:24",
+  "generated_at": "2026-12-25T18:26:47",
   "panel_date": "2026-12-24",
   "default_start": "2022-12-27",
   "backtest_assumptions": {
