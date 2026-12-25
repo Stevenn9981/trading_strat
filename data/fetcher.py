@@ -20,6 +20,7 @@ import pandas as pd
 import requests
 
 import config as cfg
+import timefmt
 
 logger = logging.getLogger(__name__)
 _SESSION: Optional[requests.Session] = None
@@ -212,7 +213,7 @@ def update_prices(
 ) -> Dict:
     """批量刷新行情并合并进本地缓存。callback(done, total, symbol, status)。"""
     done = {"ok": 0, "failed": [], "new": 0, "sources": {},
-            "started": datetime.now().isoformat()}
+            "started": timefmt.utc_now_iso()}
     total = len(tickers)
     for i, sym in enumerate(tickers, 1):
         old = read_local(sym)
@@ -234,7 +235,7 @@ def update_prices(
             callback(i, total, sym, status)
         time.sleep(throttle(used))
 
-    done["finished"] = datetime.now().isoformat()
+    done["finished"] = timefmt.utc_now_iso()
     done["symbols"] = total
     cfg.LAST_UPDATE_JSON.write_text(json.dumps(done, ensure_ascii=False, indent=2))
     return done
@@ -246,7 +247,7 @@ def extend_history(
     callback: Optional[Callable[[int, int, str, str], None]] = None,
 ) -> Dict:
     """尽力用 Yahoo 补更早的历史（易限流，失败不影响现有缓存）。"""
-    out = {"ok": 0, "failed": 0, "started": datetime.now().isoformat()}
+    out = {"ok": 0, "failed": 0, "started": timefmt.utc_now_iso()}
     for i, sym in enumerate(tickers, 1):
         try:
             fresh = fetch_chart(sym, start)
@@ -267,7 +268,7 @@ def extend_history(
         if callback:
             callback(i, len(tickers), sym, status)
         time.sleep(throttle("yahoo"))
-    out["finished"] = datetime.now().isoformat()
+    out["finished"] = timefmt.utc_now_iso()
     return out
 
 

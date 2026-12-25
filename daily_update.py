@@ -17,6 +17,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import config as cfg
+import timefmt
 from backtest import current_holdings, run_backtest
 from data import fetcher, store, universe
 from runner import available_start, build_context, default_params
@@ -30,7 +31,7 @@ def backtest_report(panel: store.Panel) -> dict:
     """从同一面板和目标信号生成全部历史回测，不抓取行情、不读写模拟盘。"""
     start = cfg.DEFAULT_BACKTEST_START or available_start(panel)
     report = {
-        "generated_at": datetime.now().isoformat(timespec="seconds"),
+        "generated_at": timefmt.utc_now_iso(),
         "panel_date": str(panel.last_date.date()),
         "default_start": start,
         "backtest_assumptions": {
@@ -103,6 +104,7 @@ def main() -> int:
     mode.add_argument("--extended-history", action="store_true", help="尽力用 Yahoo 补更长历史")
     mode.add_argument("--report-only", action="store_true", help="只基于本地行情重算报告，不联网、不推进模拟盘")
     args = ap.parse_args()
+    logging.Formatter.converter = lambda *_: datetime.now(timefmt.BEIJING).timetuple()
     logging.basicConfig(
         level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s",
         handlers=[logging.StreamHandler(sys.stdout), logging.FileHandler(cfg.LOG_FILE, encoding="utf-8")],

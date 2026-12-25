@@ -1,7 +1,8 @@
 __pycache__/
 *.py[cod]
 .venv/
-.streamlit/
+.streamlit/*
+!.streamlit/config.toml
 .DS_Store
 
 # 单标的行情 parquet 由 Actions 每次重新拉取，不入库；

@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 
 import config as cfg
+import timefmt
 
 CSS = """
 :root { --bg:#f4f6fa; --card:#fff; --ink:#17233c; --muted:#6b7a94; --line:#e5eaf2;
@@ -72,7 +73,7 @@ let scene = 'strategies';
 
 const SCENES = [['strategies', '不追加入金'], ['monthly_contribution_strategies', '每月追加 $1,000']];
 document.getElementById('subtitle').textContent =
-  '数据截至 ' + (R.panel_date || '—') + ' ｜ 生成于 ' + (R.generated_at || '—').replace('T', ' ') +
+  '数据截至 ' + (R.panel_date || '—') + ' ｜ 生成于 ' + (R.display?.generated_at || '—') +
   ' ｜ ETF 股票池 ' + (R.universe_size || 0) + ' 只 ｜ 回测起点 ' + (R.default_start || '—');
 document.getElementById('panelDate').textContent = R.panel_date || '—';
 
@@ -80,7 +81,7 @@ const status = document.getElementById('status');
 const up = R.update || {}, failed = R.failed || [];
 status.className = 'status ' + (failed.length ? 'warn' : 'ok');
 status.textContent = '本次行情更新：成功 ' + (up.ok == null ? '—' : up.ok) + ' / ' +
-  (up.symbols == null ? '—' : up.symbols) + ' 只，完成于 ' + (up.finished || '—').replace('T', ' ').slice(0, 19) +
+  (up.symbols == null ? '—' : up.symbols) + ' 只，完成于 ' + (R.display?.finished || '—') +
   (failed.length ? '；失败标的：' + failed.map(f => f.ticker).join('、') : '；无失败标的');
 
 function renderMetrics() {
@@ -204,7 +205,11 @@ END = """</script>
 
 def build() -> tuple[int, str]:
     report = json.loads(cfg.LATEST_REPORT.read_text(encoding="utf-8"))
-    payload = json.dumps(report, ensure_ascii=False, allow_nan=False).replace("</", "<\\/")
+    view = {**report, "display": {
+        "generated_at": timefmt.beijing(report.get("generated_at")),
+        "finished": timefmt.beijing((report.get("update") or {}).get("finished")),
+    }}
+    payload = json.dumps(view, ensure_ascii=False, allow_nan=False).replace("</", "<\\/")
     html = HEAD + CSS + BODY + payload + TAIL + JS + END
     out = cfg.ROOT / "docs" / "index.html"
     out.parent.mkdir(parents=True, exist_ok=True)

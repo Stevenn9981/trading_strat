@@ -5,7 +5,7 @@
 from __future__ import annotations
 
 import json
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 import numpy as np
@@ -14,6 +14,7 @@ import plotly.graph_objects as go
 import streamlit as st
 
 import config as cfg
+import timefmt
 from backtest import current_holdings
 from data import fetcher, store, universe
 from execution import rebalance
@@ -41,6 +42,7 @@ PLOT_LAYOUT = dict(template="plotly_white", hovermode="x unified",
                    legend=dict(orientation="h", yanchor="top", y=-0.15,
                                xanchor="left", x=0, bgcolor="rgba(255,255,255,0.85)"))
 BLUE, GREY, RED, GREEN = "#2563eb", "#94a3b8", "#ef4444", "#16a34a"
+TODAY_BJ = datetime.now(timefmt.BEIJING).date()   # 默认终点：当天（北京时间）
 
 
 # ------------------------------------------------------------------ 数据缓存
@@ -125,13 +127,14 @@ with st.sidebar:
         start = st.date_input("回测起点", pd.Timestamp(auto_start).date(),
                               min_value=pd.Timestamp(panel.dates[0]).date(),
                               max_value=pd.Timestamp(panel.dates[-1]).date())
-        end = st.date_input("回测终点", pd.Timestamp(panel.dates[-1]).date(),
+        end = st.date_input("回测终点", TODAY_BJ,
                             min_value=pd.Timestamp(panel.dates[0]).date(),
-                            max_value=pd.Timestamp(panel.dates[-1]).date())
+                            max_value=TODAY_BJ)
         if end < start:
             st.error("回测终点不能早于回测起点")
             st.stop()
-        st.caption("回测终点默认最新行情日。选择历史终点后，只用截止日及之前的行情与已确认信号；"
+        st.caption("回测终点默认为当天（北京时间）；行情只到最新交易日，晚于数据日的终点等价于最新行情日。"
+                   "选择历史终点后，只用截止日及之前的行情与已确认信号；"
                    "截止日产生的预览信号仍需下一交易日成交，不会在终点执行。")
         benchmarks = [sym for sym in ("QQQ", "SPY", "VTI", "DIA", "QQQM") if sym in panel.adj_close]
         benchmark = st.selectbox("基准", benchmarks, index=benchmarks.index(d["benchmark"]) if d["benchmark"] in benchmarks else 0)
@@ -177,7 +180,7 @@ with st.sidebar:
     st.divider()
     st.subheader("数据状态")
     st.caption(f"行情截至 {status['panel_date']} · {status['cached_symbols']} 个标的")
-    st.caption(f"上次更新 {str(status['last_update'] or '-')[:19].replace('T', ' ')}"
+    st.caption(f"上次更新 {timefmt.beijing(status['last_update'])}"
                f"（失败 {status['last_update_failed']}）")
     if st.button("更新今日行情", width="stretch", type="primary"):
         with st.spinner("正在拉取最新行情..."):
@@ -444,7 +447,7 @@ with tab5:
         else:
             funded_report = rep.get("monthly_contribution_strategies", {})
             scenarios = "不追加 / 每月追加 $1,000" if funded_report else "不追加"
-            st.caption(f"最近报告：{rep.get('generated_at')} · 行情截至 {rep.get('panel_date')} · 场景：{scenarios}"
+            st.caption(f"最近报告：{timefmt.beijing(rep.get('generated_at'))} · 行情截至 {rep.get('panel_date')} · 场景：{scenarios}"
                        f" · 最近行情更新成功 {rep.get('update', {}).get('ok', '—')} 个标的")
             if funded_report:
                 st.subheader("日报：不追加与每月追加 1,000 美元对照")
@@ -593,16 +596,17 @@ with tab7:
 
         st.subheader("历史回放：如果更早开始按这个策略做")
         st.caption("用与模拟盘完全相同的账簿、成本与信号口径，把起点放到历史某一天，"
-                   "推进到选定截止日（默认最新行情日）。这是基于历史数据的假设推演，不是真实前向交易。")
+                   "推进到选定截止日（默认当天，北京时间；晚于数据日等价于最新行情日）。"
+                   "这是基于历史数据的假设推演，不是真实前向交易。")
         r1, r2, r3, r4 = st.columns([1, 1, 1, 1])
         with r1:
             rp_start = st.date_input("回放起始日", pd.Timestamp("2024-01-02").date(),
                                      min_value=pd.Timestamp(panel.dates[0]).date(),
                                      max_value=pd.Timestamp(panel.dates[-1]).date())
         with r2:
-            rp_end = st.date_input("回放截止日", pd.Timestamp(panel.dates[-1]).date(),
+            rp_end = st.date_input("回放截止日", TODAY_BJ,
                                    min_value=pd.Timestamp(panel.dates[0]).date(),
-                                   max_value=pd.Timestamp(panel.dates[-1]).date())
+                                   max_value=TODAY_BJ)
         with r3:
             rp_key = st.selectbox("回放策略", ORDER, index=ORDER.index(pconf["strategy_key"]),
                                   format_func=lambda k: SPECS[k].name, key="rp_key")
