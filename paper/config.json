@@ -1,0 +1,8 @@
+{
+  "strategy_key": "vol_target_alpha",
+  "rebalance_freq": "2W",
+  "initial_capital": 31745.0,
+  "initial_mode": "current_holdings",
+  "start_date": "",
+  "overrides": {}
+}

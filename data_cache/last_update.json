@@ -1,0 +1,11 @@
+{
+  "ok": 49,
+  "failed": [],
+  "new": 0,
+  "sources": {
+    "stockanalysis": 49
+  },
+  "started": "2026-12-26T01:38:09.725035",
+  "finished": "2026-12-26T01:38:55.707645",
+  "symbols": 49
+}

@@ -1,0 +1,12 @@
+__pycache__/
+*.py[cod]
+.venv/
+.streamlit/
+.DS_Store
+
+# 行情 parquet 由 Actions 每次重新拉取，不入库（二进制文件每天全量变更会迅速撑大仓库）
+data_cache/prices/
+data_cache/panel_*.parquet
+
+# 运行日志不入版本库
+reports/*.log

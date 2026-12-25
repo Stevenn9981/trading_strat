@@ -1,0 +1,276 @@
+"""模拟交易引擎：前向逐日推进的纸面账户。
+
+与回测的区别：回测是历史区间的净值模拟；模拟盘是从某一天（默认最新数据日）
+开始建立真实账簿（份额、现金、交易流水、成本），之后每来一天新行情就推进一天，
+调仓周期最后一个交易日收盘出信号，下一交易日收盘成交，两次成交间份额不变。
+QQQ 对照沿用账簿的无费买入持有基准，不从基准收益扣除建仓成本。
+
+另外提供 replay()：用同一引擎从任意历史日期推进到今天，用于立刻看到
+「如果半年前/一年前开始按这套策略做，到今天会是什么结果」。
+"""
+from __future__ import annotations
+
+from typing import Dict, Optional, Tuple
+
+import numpy as np
+import pandas as pd
+
+import config as cfg
+from data import store as data_store, universe
+from data.store import Panel
+from execution import rebalance
+from runner import default_params
+from strategies import SPECS, run_strategy
+from strategies.base import Context, rebalance_dates
+from . import store as pstore
+
+
+def _params(conf: Dict) -> Dict:
+    return {**default_params(conf["strategy_key"]), "rebalance_freq": conf["rebalance_freq"],
+            **(conf.get("overrides") or {})}
+
+
+def signal_weights(panel: Panel, conf: Dict) -> pd.DataFrame:
+    """只生成已确认的期末信号；面板尾行可能仍在当前调仓周期中。"""
+    params = _params(conf)
+    confirmed = rebalance_dates(panel.dates, params["rebalance_freq"])[:-1]
+    ctx = Context(panel=panel, params=params, universe=universe.full_universe(),
+                  rebalance_dates=confirmed)
+    return run_strategy(conf["strategy_key"], ctx).weights
+
+
+def _price(panel: Panel, ticker: str, date: pd.Timestamp) -> float:
+    if ticker not in panel.adj_close.columns:
+        return np.nan
+    v = panel.adj_close[ticker].loc[:date]
+    v = v.where(np.isfinite(v) & (v > 0)).ffill()
+    if not len(v) or not np.isfinite(v.iloc[-1]):
+        return np.nan
+    return float(v.iloc[-1])
+
+
+def create_state(conf: Dict, panel: Panel, start_date: Optional[str] = None) -> Dict:
+    start = pd.Timestamp(start_date or conf.get("start_date") or panel.last_date)
+    if start not in panel.dates:
+        earlier = panel.dates[panel.dates <= start]
+        if not len(earlier):
+            raise ValueError("起始日期早于可用行情")
+        start = earlier[-1]
+    capital = float(conf["initial_capital"])
+    shares: Dict[str, float] = {}
+    cash = capital
+    if conf.get("initial_mode", "current_holdings") == "current_holdings":
+        for t, w in cfg.CURRENT_HOLDINGS.items():
+            px = _price(panel, t, start)
+            if np.isfinite(px) and px > 0:
+                shares[t] = capital * float(w) / px
+                cash -= capital * float(w)
+    base_prices = {t: _price(panel, t, start) for t in shares}
+    base_prices["QQQ"] = _price(panel, "QQQ", start)
+
+    state = {
+        "strategy_key": conf["strategy_key"],
+        "rebalance_freq": conf["rebalance_freq"],
+        "initial_capital": capital,
+        "initial_mode": conf.get("initial_mode", "current_holdings"),
+        "start_date": str(start.date()),
+        "last_date": str(start.date()),
+        "cash": float(cash),
+        "shares": shares,
+        "initial_shares": dict(shares),
+        "initial_cash": float(cash),
+        "overrides": dict(conf.get("overrides") or {}),
+        "base_prices": base_prices,
+        "nav_history": [{"date": str(start.date()), "nav": capital, "cash": cash,
+                         "qqq": capital, "hold": capital, "cost": 0.0}],
+        "trades": [],
+    }
+    return state
+
+
+def _trade(state: Dict, prices: pd.Series, weights: pd.Series, date: pd.Timestamp,
+           signal_date: pd.Timestamp, params: Dict) -> float:
+    shares = state["shares"]
+    held = pd.Series(shares, dtype=float).reindex(prices.index, fill_value=0.0)
+    w = weights.reindex(prices.index, fill_value=0.0).fillna(0.0)
+    valid = np.isfinite(prices) & (prices > 0)
+    if not valid[held.ne(0) | w.ne(0)].all() or shares.keys() - set(prices.index):
+        return 0.0  # 本期有必要标的缺收盘价，不用陈旧估值成交
+    px = prices[valid]
+    fee = float(params.get("fee_per_order", cfg.FEE_PER_ORDER))
+    commission = float(params.get("commission", cfg.COMMISSION))
+    slippage = float(params.get("slippage", cfg.SLIPPAGE))
+    if not np.isfinite([commission, slippage]).all() or min(commission, slippage) < 0:
+        raise ValueError("佣金与滑点必须为非负有限数值")
+    post, cash, delta = rebalance(
+        (held[valid] * px).to_numpy(), state["cash"], w[valid].to_numpy(),
+        fee_per_order=fee, rate=commission + slippage, band=float(params.get("rebalance_band", 0)),
+    )
+    cost = 0.0
+    for i in np.flatnonzero(delta):
+        t, price = px.index[i], float(px.iloc[i])
+        amount = float(delta[i])
+        if post[i] == 0:
+            shares.pop(t, None)
+        else:
+            shares[t] = float(post[i] / price)
+        prop, slip = abs(amount) * commission, abs(amount) * slippage
+        cost += fee + prop + slip
+        state["trades"].append({
+            "date": str(date.date()), "signal_date": str(signal_date.date()), "ticker": t,
+            "side": "买入" if amount > 0 else "卖出", "shares": abs(amount) / price,
+            "price": price, "amount": amount, "fee_usd": fee,
+            "proportional_fee_usd": prop, "slippage_usd": slip,
+        })
+    state["cash"] = cash
+    return cost
+
+
+def step(state: Dict, panel: Panel, date: pd.Timestamp, sig: pd.DataFrame) -> None:
+    """按当天收盘价估值；只执行上一交易日的已确认期末信号。"""
+    row = panel.adj_close.loc[date]
+    cache: Dict[str, float] = {}
+
+    def px_of(t: str) -> float:
+        if t not in cache:
+            v = row.get(t, np.nan)
+            if not np.isfinite(v) or v <= 0:
+                v = _price(panel, t, date)
+            cache[t] = float(v) if np.isfinite(v) else np.nan
+        return cache[t]
+
+    def pv(shares: Dict[str, float]) -> float:
+        return sum(sh * px_of(t) for t, sh in shares.items() if np.isfinite(px_of(t)))
+
+    cost = 0.0
+    pos = panel.dates.get_loc(date)
+    if pos > 0:
+        prev = panel.dates[pos - 1]
+        if prev in sig.index:
+            params = _params(state)
+            if len(rebalance_dates(panel.dates[pos - 1:pos + 1], params["rebalance_freq"])) == 2:
+                cost = _trade(state, row, sig.loc[prev], date, prev, params)
+
+    nav = pv(state["shares"]) + state["cash"]
+    qqq_px = px_of("QQQ")
+    qqq_nav = (state["initial_capital"] * qqq_px / state["base_prices"]["QQQ"]
+               if np.isfinite(qqq_px) and state["base_prices"]["QQQ"] > 0 else state["nav_history"][-1]["qqq"])
+    hold_nav = pv(state["initial_shares"]) + state["initial_cash"]
+    state["nav_history"].append({
+        "date": str(date.date()), "nav": round(nav, 2), "cash": round(state["cash"], 2),
+        "qqq": round(qqq_nav, 2), "hold": round(hold_nav, 2), "cost": cost,
+    })
+    state["last_date"] = str(date.date())
+
+
+def advance(state: Dict, panel: Panel, end_date: Optional[str] = None,
+            persist: bool = True, sig: Optional[pd.DataFrame] = None) -> Dict:
+    """从 last_date 之后逐日推进到最新（或 end_date）。"""
+    sig = sig if sig is not None else signal_weights(panel, state)
+    dates = panel.dates[panel.dates > pd.Timestamp(state["last_date"])]
+    if end_date:
+        dates = dates[dates <= pd.Timestamp(end_date)]
+    for d in dates:
+        step(state, panel, d, sig)
+    if persist:
+        pstore.save_state(state)
+    return {"advanced_days": int(len(dates)), "last_date": state["last_date"],
+            "summary": summary(state)}
+
+
+def advance_to_latest(panel: Optional[Panel] = None,
+                      conf: Optional[Dict] = None) -> Dict:
+    """每日更新入口：加载（或新建）模拟盘，推进到最新行情日。"""
+    panel = panel or data_store.load_panel()
+    conf = conf or pstore.load_config()
+    if conf["strategy_key"] not in SPECS:
+        raise ValueError("模拟盘策略已下架；历史账簿未修改，请先选择保留的策略并重建模拟盘。")
+    state = pstore.load_state()
+    created = False
+    if state is None or state.get("strategy_key") != conf["strategy_key"] \
+            or state.get("rebalance_freq") != conf["rebalance_freq"]:
+        state = create_state(conf, panel)
+        pstore.save_config(conf)
+        pstore.save_state(state)
+        created = True
+    out = advance(state, panel)
+    out["created"] = created
+    return out
+
+
+def replay(conf: Dict, start_date: str, end_date: Optional[str] = None,
+           panel: Optional[Panel] = None) -> Tuple[Dict, pd.DataFrame]:
+    """历史回放：从 start_date 推进到 end_date（默认最新数据日），不写入真实模拟盘。"""
+    panel = panel or data_store.load_panel()
+    if end_date and pd.Timestamp(end_date) < pd.Timestamp(start_date):
+        raise ValueError("回放终点不能早于回放起点")
+    if end_date:
+        cutoff = pd.Timestamp(end_date)
+        if cutoff < panel.dates[0]:
+            raise ValueError("回放终点早于可用行情")
+        panel = Panel(*(df.loc[:cutoff] for df in
+                        (panel.adj_close, panel.close, panel.volume)))
+    state = create_state(conf, panel, start_date=start_date)
+    if end_date and pd.Timestamp(end_date) < pd.Timestamp(state["start_date"]):
+        raise ValueError("回放终点不能早于回放起点")
+    # 用截止面板生成信号：截止日所在周期视为未完成，不产生临时期末信号成交。
+    sig = signal_weights(panel, conf)
+    advance(state, panel, end_date=end_date, persist=False, sig=sig)
+    return state, pd.DataFrame(state["nav_history"])
+
+
+def summary(state: Dict) -> Dict:
+    nav = pd.DataFrame(state["nav_history"])
+    if len(nav) < 1:
+        return {}
+    first, last = nav.iloc[0], nav.iloc[-1]
+    days = len(nav) - 1
+    ret = last["nav"] / first["nav"] - 1
+    qqq = last["qqq"] / first["qqq"] - 1
+    hold = last["hold"] / first["hold"] - 1
+    ann = (1 + ret) ** (252 / max(days, 1)) - 1 if days >= 20 else np.nan
+    trades = state["trades"]
+    fixed = sum(t.get("fee_usd", 0.0) for t in trades)
+    slip = sum(t.get("slippage_usd", 0.0) for t in trades)
+    prop = sum(t.get("proportional_fee_usd", 0.0) for t in trades)
+    total = float(nav["cost"].sum())
+    return {
+        "start_date": state["start_date"], "last_date": state["last_date"],
+        "days": days, "nav": float(last["nav"]), "cash": float(state["cash"]),
+        "total_return": float(ret), "ann_return": float(ann) if np.isfinite(ann) else None,
+        "qqq_return": float(qqq), "hold_return": float(hold),
+        "excess_vs_qqq": float(ret - qqq), "excess_vs_hold": float(ret - hold),
+        "qqq_benchmark_note": "QQQ 买入持有（未扣建仓手续费和滑点）",
+        "cost_total": total, "trades": len(trades),
+        "fixed_fees_usd": float(fixed), "slippage_usd": float(slip),
+        "proportional_fee_usd": float(prop),
+        "legacy_unitemized_cost_usd": max(0.0, round(total - fixed - slip - prop, 8)),
+        "strategy_key": state["strategy_key"], "rebalance_freq": state["rebalance_freq"],
+    }
+
+
+def holdings_table(state: Dict, panel: Panel) -> pd.DataFrame:
+    date = pd.Timestamp(state["last_date"])
+    rows = []
+    nav = summary(state).get("nav", state["initial_capital"])
+    trades = pd.DataFrame(state["trades"])
+    for t, sh in state["shares"].items():
+        px = _price(panel, t, date)
+        value = sh * px if np.isfinite(px) else np.nan
+        net_bought = (trades.loc[trades["ticker"] == t, "amount"].sum()
+                      if len(trades) else 0.0)
+        init_cost = state["initial_shares"].get(t, 0.0) * state["base_prices"].get(t, np.nan)
+        cost_basis = (init_cost if np.isfinite(init_cost) else 0.0) + net_bought
+        rows.append({"ticker": t, "shares": sh, "price": px, "value": value,
+                     "weight": value / nav if np.isfinite(value) and nav else np.nan,
+                     "net_bought": net_bought, "cost_basis": cost_basis,
+                     "pnl": value - cost_basis if np.isfinite(value) else np.nan})
+    df = pd.DataFrame(rows)
+    return df.sort_values("value", ascending=False).reset_index(drop=True) if len(df) else df
+
+
+def next_rebalance(panel: Panel, freq: str, last_date: str) -> Optional[str]:
+    confirmed = rebalance_dates(panel.dates, freq)[:-1]
+    executions = panel.dates[panel.dates.get_indexer(confirmed) + 1]
+    future = executions[executions > pd.Timestamp(last_date)]
+    return str(future[0].date()) if len(future) else None
