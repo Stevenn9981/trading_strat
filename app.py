@@ -441,14 +441,59 @@ with tab3:
         st.plotly_chart(fig, width="stretch")
 
     st.subheader("当前持仓 → 目标持仓（调仓差额）")
-    cur = pd.Series(cfg.CURRENT_HOLDINGS, name="当前权重")
+    cur_cfg = cfg.load_current_holdings()
+    with st.expander("编辑当前持仓（仅用于本页试算）"):
+        st.caption("默认取自 `current_holdings.json`（初始为持仓截图录入值）。保存后立即影响本页试算与"
+                   "「股票池与数据」的持仓标记。Streamlit Cloud 容器是临时的，重启会回到仓库里的版本；"
+                   "要长期生效，请在 GitHub 网页编辑 `current_holdings.json`，或用下方按钮从模拟盘账簿导入"
+                   "（账簿由每日 Actions 写回仓库）。")
+        edit = pd.DataFrame({"代码": list(cur_cfg["holdings"]),
+                             "权重 (%)": [100 * w for w in cur_cfg["holdings"].values()]})
+        edited = st.data_editor(edit, num_rows="dynamic", width="stretch", hide_index=True,
+                                key="cur_holdings_editor",
+                                column_config={"权重 (%)": st.column_config.NumberColumn(
+                                    "权重 (%)", min_value=0.0, max_value=100.0, format="%.2f")})
+        cash_pct = st.number_input("现金权重 (%)", 0.0, 100.0,
+                                   100 * cur_cfg["cash_weight"], 0.1, key="cur_cash_pct")
+        b1, b2, b3 = st.columns(3)
+        if b1.button("保存当前持仓", key="cur_save"):
+            h = {str(r["代码"]).strip().upper(): float(r["权重 (%)"]) / 100
+                 for _, r in edited.iterrows()
+                 if str(r["代码"]).strip() and pd.notna(r["权重 (%)"]) and float(r["权重 (%)"]) > 0}
+            total = sum(h.values()) + cash_pct / 100
+            if total > 1 + 1e-6:
+                st.error(f"持仓与现金合计 {100 * total:.2f}%，不能超过 100%")
+            elif not h:
+                st.error("至少保留一个持仓")
+            else:
+                cfg.save_current_holdings(h, cash_pct / 100)
+                st.cache_data.clear()
+                st.rerun()
+        if b2.button("恢复默认值", key="cur_reset"):
+            cfg.CURRENT_HOLDINGS_FILE.unlink(missing_ok=True)
+            st.cache_data.clear()
+            st.rerun()
+        if b3.button("从模拟盘账簿导入", key="cur_import"):
+            pstate = paper_store.load_state()
+            if pstate:
+                htab = paper_engine.holdings_table(pstate, panel)
+                nav_now = paper_engine.summary(pstate).get("nav", 0)
+                h = htab.set_index("ticker")["weight"].dropna().to_dict() if len(htab) and nav_now else {}
+                cfg.save_current_holdings({str(k): float(v) for k, v in h.items()},
+                                          float(pstate["cash"]) / nav_now if nav_now else 0.0)
+                st.cache_data.clear()
+                st.rerun()
+            else:
+                st.warning("尚无模拟盘账簿，无法导入。")
+    cur = pd.Series(cur_cfg["holdings"], name="当前权重")
+    cash_cur = cur_cfg["cash_weight"]
     tgt = hold.set_index("ticker")["weight"].rename("目标权重")
     diff = pd.concat([cur, tgt], axis=1).fillna(0.0)
-    _, _, orders = rebalance(diff["当前权重"].to_numpy() * capital, cfg.CURRENT_CASH_WEIGHT * capital,
+    _, _, orders = rebalance(diff["当前权重"].to_numpy() * capital, cash_cur * capital,
                              diff["目标权重"].to_numpy(), fee_per_order=p["fee_per_order"],
                              rate=p["commission"] + p["slippage"], band=p["rebalance_band"])
     diff["试算成交额 (USD)"] = orders
-    diff.loc["现金"] = [cfg.CURRENT_CASH_WEIGHT, cash_w, np.nan]
+    diff.loc["现金"] = [cash_cur, cash_w, np.nan]
     diff["目标差（百分点）"] = (diff["目标权重"] - diff["当前权重"]) * 100
     for c in ["当前权重", "目标权重"]:
         diff[c] = diff[c].map(fmt_pct)
@@ -457,7 +502,7 @@ with tab3:
     st.dataframe(diff.rename_axis("标的").reset_index(), width="stretch", hide_index=True)
     buy, sell = orders[orders > 0].sum(), -orders[orders < 0].sum()
     order_count = np.count_nonzero(orders)
-    st.caption(f"从配置中录入的持仓试算，非回测成交：买入 ${buy:,.2f}、卖出 ${sell:,.2f}，共 {order_count} 笔；"
+    st.caption(f"从当前持仓配置（可在本节上方编辑）试算，非回测成交：买入 ${buy:,.2f}、卖出 ${sell:,.2f}，共 {order_count} 笔；"
                f"固定手续费 ${order_count * p['fee_per_order']:,.2f}，滑点 ${(buy + sell) * p['slippage']:,.2f}，"
                f"附加佣金 ${(buy + sell) * p['commission']:,.2f}。已考虑调仓阈值及可用现金；现金本身不是订单。")
 
@@ -731,10 +776,10 @@ with tab7:
                     "pnl": "浮动盈亏"}), width="stretch", hide_index=True)
             st.caption(f"现金 ${state['cash']:,.2f}；成交价按复权价计（含分红再投）。")
         with c2:
-            st.markdown("**交易流水（最近 100 笔）**")
+            st.markdown("**交易流水（最近 200 笔）**")
             tr = pd.DataFrame(state["trades"])
             if len(tr):
-                st.dataframe(trade_table(tr.tail(100).iloc[::-1]), width="stretch", hide_index=True)
+                st.dataframe(trade_table(tr.tail(200).iloc[::-1]), width="stretch", hide_index=True)
                 st.caption("旧流水可能未记录逐笔费用分项，未按新费率回填。")
             else:
                 st.caption("尚无实际成交。")
@@ -750,13 +795,19 @@ with tab7:
                                    index=0 if pconf["initial_mode"] == "current_holdings" else 1,
                                    format_func=lambda x: "当前持仓 + 现金" if x == "current_holdings" else "全部现金",
                                    key="pc_mode")
+            nc_start = st.date_input("模拟起始日（需重建生效）",
+                                     pd.Timestamp(pconf.get("start_date") or panel.dates[-1]).date(),
+                                     min_value=pd.Timestamp(panel.dates[0]).date(),
+                                     max_value=pd.Timestamp(panel.dates[-1]).date(),
+                                     key="pc_start",
+                                     help="非交易日自动取此前最近交易日；设为最新行情日则从该日建仓。")
             nc_amount = st.number_input("每月追加 (USD)", min_value=0,
                                         value=int(float(state.get("monthly_contribution",
                                                                   pconf.get("monthly_contribution", 0)) or 0)),
                                         step=100, key="pc_amount",
                                         help="起始月不追加；从次月起每月首个交易日收盘前入金，现金参与当日调仓。")
             st.caption("「保存入金设定」不重建账户，历史账簿保持不变，从下一个月首开始生效；"
-                       "「保存并重建」会清空账簿按新配置重新开始。")
+                       "「保存并重建」会清空账簿，按起始日、策略、频率与月供重新开始。")
             b1, b2 = st.columns(2)
             with b1:
                 if st.button("保存入金设定（不重建账户）"):
@@ -770,7 +821,8 @@ with tab7:
                 if st.button("保存并重建模拟盘"):
                     newconf = {**pconf, "strategy_key": nc_key, "rebalance_freq": nc_freq,
                                "initial_capital": float(nc_cap), "initial_mode": nc_mode,
-                               "monthly_contribution": float(nc_amount), "start_date": ""}
+                               "monthly_contribution": float(nc_amount),
+                               "start_date": str(nc_start)}
                     paper_store.save_config(newconf)
                     paper_store.clear()
                     paper_engine.advance_to_latest(panel, newconf)
@@ -862,10 +914,10 @@ with tab8:
                         "value": "市值", "weight": "权重", "pnl": "浮动盈亏"}),
                         width="stretch", hide_index=True)
             with h2:
-                st.markdown("**成交流水（最近 100 笔）**")
+                st.markdown("**成交流水（最近 200 笔）**")
                 tr = pd.DataFrame(rp_state["trades"])
                 if len(tr):
-                    st.dataframe(trade_table(tr.tail(100).iloc[::-1]), width="stretch", hide_index=True)
+                    st.dataframe(trade_table(tr.tail(200).iloc[::-1]), width="stretch", hide_index=True)
                 else:
                     st.caption("回放区间内无实际成交。")
             st.caption(f"成本拆分：固定手续费 ${s_rp.get('fixed_fees_usd', 0):,.2f}、"

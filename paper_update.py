@@ -24,6 +24,7 @@ def main() -> int:
     ap.add_argument("--mode", choices=["current_holdings", "cash"], default=None)
     ap.add_argument("--monthly-contribution", type=float, default=None,
                     help="重置时每月首个交易日的入金金额 (USD)")
+    ap.add_argument("--start-date", default=None, help="重置时的模拟起始日 YYYY-MM-DD；默认最新行情日")
     ap.add_argument("--reset", action="store_true", help="清空并重建模拟盘")
     ap.add_argument("--replay-from", default=None, help="历史回放起始日 YYYY-MM-DD")
     ap.add_argument("--replay-to", default=None, help="历史回放截止日 YYYY-MM-DD；默认最新行情日")
@@ -38,12 +39,12 @@ def main() -> int:
         if val is not None:
             conf[key] = val
     if any([args.strategy, args.freq, args.capital, args.mode,
-            args.monthly_contribution is not None]):
+            args.monthly_contribution is not None, args.start_date]):
         pstore.save_config(conf)
         args.reset = True
     if args.reset:
         pstore.clear()
-        conf["start_date"] = ""
+        conf["start_date"] = args.start_date or ""
 
     tickers = universe.all_tickers()
     res = fetcher.update_prices(tickers)

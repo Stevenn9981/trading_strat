@@ -13,10 +13,11 @@ import config as cfg
 
 
 def load_etfs() -> pd.DataFrame:
+    held = cfg.load_current_holdings()["holdings"]
     rows = [
         {"ticker": t, "company": name, "sector": f"ETF/{group}",
          "group": group, "defensive": t in cfg.DEFENSIVE_ASSETS,
-         "held": t in cfg.CURRENT_HOLDINGS}
+         "held": t in held}
         for t, (name, group) in cfg.ETF_POOL.items()
     ]
     return pd.DataFrame(rows)

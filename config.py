@@ -1,6 +1,7 @@
 """全局配置：路径、ETF 股票池、当前持仓、默认回测参数、数据源参数。"""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -97,6 +98,28 @@ CURRENT_HOLDINGS: dict[str, float] = {
     "QQQ": 0.6011, "VXUS": 0.1725, "EWY": 0.1200, "GLDM": 0.0340, "SGOV": 0.0141,
 }
 CURRENT_CASH_WEIGHT = 0.0583
+CURRENT_HOLDINGS_FILE = ROOT / "current_holdings.json"
+
+
+def load_current_holdings() -> dict:
+    """网页可编辑的当前持仓；文件缺失或非法时回退到上面的静态默认值。"""
+    if CURRENT_HOLDINGS_FILE.exists():
+        try:
+            data = json.loads(CURRENT_HOLDINGS_FILE.read_text(encoding="utf-8"))
+            holdings = {str(t): float(w) for t, w in data["holdings"].items() if float(w) > 0}
+            cash = float(data.get("cash_weight", 0.0))
+            if 0 <= cash < 1 and holdings and sum(holdings.values()) + cash <= 1 + 1e-9:
+                return {"holdings": holdings, "cash_weight": cash}
+        except Exception:  # noqa: BLE001
+            pass
+    return {"holdings": dict(CURRENT_HOLDINGS), "cash_weight": CURRENT_CASH_WEIGHT}
+
+
+def save_current_holdings(holdings: dict, cash_weight: float) -> None:
+    """把网页编辑的持仓写入仓库根，供 GitHub 网页直接修改与版本留存。"""
+    CURRENT_HOLDINGS_FILE.write_text(
+        json.dumps({"holdings": holdings, "cash_weight": cash_weight},
+                   ensure_ascii=False, indent=2) + "\n", encoding="utf-8")
 
 # ---------------- 默认回测口径 ----------------
 # 与当前账户规模对齐；小额账户对交易成本敏感，默认低换手、少标的、含显式成本。
