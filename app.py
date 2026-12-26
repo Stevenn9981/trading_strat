@@ -189,7 +189,9 @@ with st.sidebar:
     st.caption(cfg.REBALANCE_LABELS[freq])
 
     with st.expander("账户与回测", expanded=True):
-        capital = st.number_input("初始本金 (USD)", 1000, 10_000_000, int(d["initial_capital"]), 500)
+        capital = st.number_input("账户规模 / 初始本金 (USD)", 1000, 10_000_000,
+                                 int(d["initial_capital"]), 500,
+                                 help="回测与「回测·当期选股」金额试算的共同口径；改这里会改变回测结果。")
         funding = st.radio("回测入金场景", ["不追加", "每月追加"], horizontal=True)
         monthly_contribution = 0
         if funding == "每月追加":
@@ -254,7 +256,9 @@ with st.sidebar:
     st.caption(f"行情截至 {status['panel_date']} · {status['cached_symbols']} 个标的")
     st.caption(f"上次更新 {timefmt.beijing(status['last_update'])}"
                f"（失败 {status['last_update_failed']}）")
-    if st.button("更新今日行情", width="stretch", type="primary"):
+    if status["local_price_files"] == 0:
+        st.caption("云端只读行情：由 GitHub Actions 每日写回仓库，此处不提供更新按钮。")
+    if status["local_price_files"] > 0 and st.button("更新今日行情", width="stretch", type="primary"):
         with st.spinner("正在拉取最新行情..."):
             bar = st.progress(0.0)
             def cb(i, total, sym, stt):
@@ -301,9 +305,27 @@ st.caption(f"策略实际成交 {m['trade_count']} 笔｜固定手续费 ${m['fi
            f"滑点 ${m['slippage_usd']:,.2f}｜附加佣金 ${m['proportional_fee_usd']:,.2f}｜"
            f"累计成本 ${m['transaction_cost_usd']:,.2f}（已扣入净值）")
 
+with st.expander("页签与设置说明（哪里能改什么）"):
+    st.markdown("""
+**三条互不相干的线**：侧栏 = 回测口径（控制主区 KPI 和四个「回测·」页签）；
+`current_holdings.json` = 真实账户的持仓占比（只用于调仓差额试算）；
+「模拟盘」/「历史回放」= 各自独立的账户参数，不影响回测。
+
+| 位置 | 作用 | 可以改 | 不能改 / 不影响 |
+| --- | --- | --- | --- |
+| 侧栏 | 回测口径 | 策略、频率、账户规模、每月追加、回测起止日、基准、策略参数与成本（仅本次会话覆盖） | 不改策略代码、模拟盘或真实账户 |
+| 回测·收益曲线 / 回测·绩效 | 展示回测结果 | 曲线口径、对数坐标 | 结果由侧栏决定 |
+| 回测·当期选股 | 最新目标权重与调仓差额 | 「编辑当前持仓」里的占比与现金比例 | 策略权重只读；金额按侧栏账户规模折算 |
+| 回测·成交记录 / 数据与状态 / 策略详解 | 历史成交、股票池与数据状态、策略规则与参数 | 无（纯展示） | — |
+| 模拟盘 | 前向逐日推进的纸面账户 | 账户配置（起始日、策略、频率、资金、月供）、建立/重建 | 不改回测；云端改动为临时 |
+| 历史回放 | 假设更早开始的推演 | 起止日、策略、频率、每月追加 | 不改回测与模拟盘，只算一次 |
+
+策略产生的目标权重是比例，账户规模只在折算金额与计算每笔 $2 固定费时起作用。
+""")
+
 tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs(
-    ["收益与资产曲线", "绩效指标", "当期选股", "调仓记录", "股票池与数据", "策略详解",
-     "模拟交易", "历史回放"])
+    ["回测·收益曲线", "回测·绩效", "回测·当期选股", "回测·成交记录", "数据与状态", "策略详解",
+     "模拟盘", "历史回放"])
 
 # ------------------------------------------------------------ 收益与资产曲线
 with tab1:
@@ -388,10 +410,9 @@ with tab2:
 
 # ------------------------------------------------------------ 当期选股
 with tab3:
-    st.caption("本页先展示最新目标权重；往下滚动到「当前持仓 → 目标持仓（调仓差额）」，可编辑当前持仓并试算买卖差额。")
-    trial_cap = st.number_input("试算账户规模 (USD)（只影响本页金额展示，不改回测）",
-                                1000, 10_000_000, int(capital), 500, key="trial_capital")
-    hold = current_holdings(result, panel, float(trial_cap))
+    st.caption("本页只读展示最新目标权重，金额按侧栏「账户规模 / 初始本金」折算；"
+               "往下滚动到「当前持仓 → 目标持仓（调仓差额）」，可编辑真实账户的持仓占比并试算买卖差额。")
+    hold = current_holdings(result, panel, float(capital))
     names = uni.set_index("ticker")["company"].to_dict()
     types = uni.set_index("ticker")["asset_type"].to_dict()
     hold.insert(1, "名称", hold["ticker"].map(names))
@@ -430,11 +451,11 @@ with tab3:
         def_w = hold.loc[hold["ticker"].isin(cfg.DEFENSIVE_ASSETS), "weight"].sum()
         risk_w = hold["weight"].sum() - def_w
         cash_w = max(0.0, 1.0 - hold["weight"].sum())
-        st.markdown(f'<div class="card">试算账户 ${trial_cap:,.0f} · '
+        st.markdown(f'<div class="card">侧栏账户规模 ${capital:,.0f} · '
                     f'<b>风险资产 {fmt_pct(risk_w)}</b> · <b>防御资产 {fmt_pct(def_w)}</b> · '
                     f'<b>现金 {fmt_pct(cash_w)}</b>。<br/><span class="note">'
-                    f'目标金额与参考股数按试算账户规模折算（参考股数用最新收盘价），均未预扣交易成本，也非实际持仓；'
-                    f'修改侧栏「初始本金」才会改变回测结果。'
+                    f'目标金额与参考股数按侧栏账户规模折算（参考股数用最新收盘价），均未预扣交易成本，也非实际持仓；'
+                    f'回测与此处金额试算共用同一口径。'
                     f'</span></div>', unsafe_allow_html=True)
     with c2:
         fig = go.Figure(go.Bar(x=hold["weight"] * 100, y=hold["ticker"], orientation="h",
@@ -493,7 +514,7 @@ with tab3:
     cash_cur = cur_cfg["cash_weight"]
     tgt = hold.set_index("ticker")["weight"].rename("目标权重")
     diff = pd.concat([cur, tgt], axis=1).fillna(0.0)
-    _, _, orders = rebalance(diff["当前权重"].to_numpy() * trial_cap, cash_cur * trial_cap,
+    _, _, orders = rebalance(diff["当前权重"].to_numpy() * capital, cash_cur * capital,
                              diff["目标权重"].to_numpy(), fee_per_order=p["fee_per_order"],
                              rate=p["commission"] + p["slippage"], band=p["rebalance_band"])
     diff["试算成交额 (USD)"] = orders
@@ -506,7 +527,7 @@ with tab3:
     st.dataframe(diff.rename_axis("标的").reset_index(), width="stretch", hide_index=True)
     buy, sell = orders[orders > 0].sum(), -orders[orders < 0].sum()
     order_count = np.count_nonzero(orders)
-    st.caption(f"按试算账户规模 ${trial_cap:,.0f} 与当前持仓配置（可在本节上方编辑）折算，非回测成交："
+    st.caption(f"按侧栏账户规模 ${capital:,.0f} 与当前持仓配置（可在本节上方编辑）折算，非回测成交："
                f"买入 ${buy:,.2f}、卖出 ${sell:,.2f}，共 {order_count} 笔；"
                f"固定手续费 ${order_count * p['fee_per_order']:,.2f}，滑点 ${(buy + sell) * p['slippage']:,.2f}，"
                f"附加佣金 ${(buy + sell) * p['commission']:,.2f}。已考虑调仓阈值及可用现金；现金本身不是订单。")
@@ -789,7 +810,7 @@ with tab7:
             else:
                 st.caption("尚无实际成交。")
 
-        with st.expander("模拟盘配置与每月入金"):
+        with st.expander("模拟盘账户配置（独立于侧栏回测）"):
             nc_key = st.selectbox("策略", ORDER, index=ORDER.index(pconf["strategy_key"]),
                                   format_func=lambda k: SPECS[k].name, key="pc_key")
             nc_freq = st.radio("调仓频率", ["2W", "ME"], horizontal=True,
@@ -812,7 +833,8 @@ with tab7:
                                         step=100, key="pc_amount",
                                         help="起始月不追加；从次月起每月首个交易日收盘前入金，现金参与当日调仓。")
             st.caption("「保存入金设定」不重建账户，历史账簿保持不变，从下一个月首开始生效；"
-                       "「保存并重建」会清空账簿，按起始日、策略、频率与月供重新开始。")
+                       "「保存并重建」会清空账簿，按起始日、策略、频率与月供重新开始。"
+                       "这些配置只作用于模拟盘，不改侧栏回测；云端容器写入为临时，长期生效需在 GitHub 网页编辑 `paper/config.json`。")
             b1, b2 = st.columns(2)
             with b1:
                 if st.button("保存入金设定（不重建账户）"):
@@ -841,7 +863,7 @@ with tab8:
     st.caption("用与模拟盘完全相同的账簿、成本与信号口径，把起点放到历史某一天，"
                "推进到选定截止日（默认当天，北京时间；晚于数据日等价于最新行情日）。"
                "起始日默认 2026-01-01，非交易日自动取此前最近交易日。"
-               "这是基于历史数据的假设推演，不是真实前向交易。")
+               "这是基于历史数据的假设推演，不是真实前向交易；本页控件只影响这次推演，不改回测或模拟盘账簿。")
     rp_base = paper_store.load_config()
     r1, r2, r3, r4 = st.columns([1, 1, 1, 1])
     with r1:
