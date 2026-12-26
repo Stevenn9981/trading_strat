@@ -12,6 +12,7 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
+from pandas.tseries.holiday import AbstractHolidayCalendar, GoodFriday, USFederalHolidayCalendar
 
 import config as cfg
 import timefmt
@@ -20,7 +21,7 @@ from data import fetcher, store, universe
 from execution import rebalance
 from paper import engine as paper_engine, store as paper_store
 from runner import available_start, default_params, evaluate
-from strategies import ORDER, SPECS
+from strategies import ORDER, SPECS, rebalance_dates
 
 st.set_page_config(page_title="美股 ETF 选股策略平台", layout="wide", page_icon="chart_with_upwards_trend")
 
@@ -93,6 +94,27 @@ def kpi(label, value, sub=""):
     st.markdown(f'<div class="kpi"><div class="lab">{label}</div>'
                 f'<div class="val">{value}</div><div class="sub">{sub}</div></div>',
                 unsafe_allow_html=True)
+
+
+class _MarketCalendar(AbstractHolidayCalendar):
+    """近似美股休市日：联邦假日中剔除美股照常开市的两天，补上 Good Friday。"""
+    rules = [r for r in USFederalHolidayCalendar.rules
+             if r.name not in ("Columbus Day", "Veterans Day")] + [GoodFriday]
+
+
+def rebalance_schedule(freq: str) -> dict:
+    """预计下一个周期末信号日与其后的成交日；未来日历为近似，最终以实际行情为准。"""
+    last = panel.dates[-1]
+    start, end = last + pd.Timedelta(days=1), last + pd.Timedelta(days=120)
+    holidays = _MarketCalendar().holidays(start=start, end=end)
+    future = pd.DatetimeIndex(pd.bdate_range(start, end=end).difference(holidays))[:45]
+    ends = rebalance_dates(pd.DatetimeIndex(panel.dates).append(future), freq)
+    confirmed = rebalance_dates(panel.dates, freq)[:-1]
+    upcoming = ends[ends > last]
+    signal_date = upcoming[0] if len(upcoming) else None
+    after = future[future > signal_date] if signal_date is not None else future[:0]
+    return {"last_signal": confirmed[-1] if len(confirmed) else None,
+            "signal": signal_date, "execution": after[0] if len(after) else None}
 
 
 def account_view(state, navdf):
@@ -256,6 +278,11 @@ with st.sidebar:
     st.caption(f"行情截至 {status['panel_date']} · {status['cached_symbols']} 个标的")
     st.caption(f"上次更新 {timefmt.beijing(status['last_update'])}"
                f"（失败 {status['last_update_failed']}）")
+    schedule = rebalance_schedule(freq)
+    if schedule["signal"] and schedule["execution"]:
+        st.caption(f"下次调仓（预计）：{schedule['signal'].date()} 收盘出信号 → "
+                   f"{schedule['execution'].date()} 收盘成交"
+                   f"（{'双周' if freq == '2W' else '月度'}口径；按美股假日估算，以实际行情为准）")
     if status["local_price_files"] == 0:
         st.caption("云端只读行情：由 GitHub Actions 每日写回仓库，此处不提供更新按钮。")
     if status["local_price_files"] > 0 and st.button("更新今日行情", width="stretch", type="primary"):
@@ -412,6 +439,14 @@ with tab2:
 with tab3:
     st.caption("本页只读展示最新目标权重，金额按侧栏「账户规模 / 初始本金」折算；"
                "往下滚动到「当前持仓 → 目标持仓（调仓差额）」，可编辑真实账户的持仓占比并试算买卖差额。")
+    last_trade = result.trades["date"].max() if not result.trades.empty else "暂无"
+    if schedule["signal"] and schedule["execution"]:
+        st.info(f"**下次调仓（预计）**：{schedule['signal'].date()} 收盘出信号 → "
+                f"{schedule['execution'].date()} 收盘成交"
+                f"（侧栏当前{'双周' if freq == '2W' else '月度'}口径）。"
+                f"上次确认信号 {schedule['last_signal'].date() if schedule['last_signal'] is not None else '—'}，"
+                f"最近一次实际成交 {last_trade}。"
+                "预计日期按美股假日日历估算，遇特殊休市以实际行情为准；周期未结束前的目标只是预览。")
     hold = current_holdings(result, panel, float(capital))
     names = uni.set_index("ticker")["company"].to_dict()
     types = uni.set_index("ticker")["asset_type"].to_dict()
