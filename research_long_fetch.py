@@ -13,11 +13,19 @@ import time
 from pathlib import Path
 
 import pandas as pd
-import requests
+
+try:  # 浏览器 TLS 指纹，普通 requests 易被 Yahoo 429
+    from curl_cffi import requests
+
+    _KW = {"impersonate": "chrome"}
+except ImportError:  # pragma: no cover
+    import requests
+
+    _KW = {}
 
 OUT = Path("data_cache/long")
 UA = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124 Safari/537.36"
-HOSTS = ("query2.finance.yahoo.com", "query1.finance.yahoo.com")
+HOSTS = ("query2.finance.yahoo.com",)
 START = 946684800  # 2000-01-01
 DELAY = float(os.environ.get("LONG_FETCH_DELAY", "3"))
 
@@ -29,7 +37,7 @@ def fetch(sym: str) -> pd.DataFrame:
     for i in range(8):
         url = f"https://{HOSTS[i % len(HOSTS)]}/v8/finance/chart/{sym}?{qs}"
         try:
-            r = requests.get(url, headers={"User-Agent": UA}, timeout=30)
+            r = requests.get(url, headers={} if _KW else {"User-Agent": UA}, timeout=30, **_KW)
             status = r.status_code
             if status == 200:
                 res = r.json()["chart"]["result"][0]
