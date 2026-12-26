@@ -4,5 +4,6 @@
   "initial_capital": 31745.0,
   "initial_mode": "current_holdings",
   "start_date": "",
-  "overrides": {}
+  "overrides": {},
+  "monthly_contribution": 1000.0
 }
