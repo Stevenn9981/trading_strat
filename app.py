@@ -275,9 +275,10 @@ with st.sidebar:
 
     st.divider()
     st.subheader("数据状态")
-    st.caption(f"行情截至 {status['panel_date']} · {status['cached_symbols']} 个标的")
+    st.caption(f"最新行情日（交易日）{status['panel_date']} · {status['cached_symbols']} 个标的")
     st.caption(f"上次更新 {timefmt.beijing(status['last_update'])}"
                f"（失败 {status['last_update_failed']}）")
+    st.caption("休市与周末无新交易日时，最新行情日不会变化；「上次更新」才是最后一次抓取完成时间。")
     schedule = rebalance_schedule(freq)
     if schedule["signal"] and schedule["execution"]:
         st.caption(f"下次调仓（预计）：{schedule['signal'].date()} 收盘出信号 → "
@@ -477,7 +478,7 @@ with tab3:
     c1, c2 = st.columns([1.15, 1])
     with c1:
         if signal_date == result.nav.index[-1]:
-            st.subheader(f"最新目标预览（截至 {signal_date.date()}）")
+            st.subheader(f"最新目标预览（信号日 {signal_date.date()}）")
             st.caption("在选定终点尚无下一交易日收盘成交。此表仅供预览，未完成周期内的目标仍可能变化，不是已成交持仓。")
         else:
             st.subheader(f"最新目标配置（信号日 {signal_date.date()}）")
@@ -599,7 +600,7 @@ with tab5:
         st.metric("美股 ETF 池", len(uni))
         st.metric("当前持仓标的", int(uni["held"].sum()))
         st.metric("已缓存行情标的", status["cached_symbols"])
-        st.metric("行情最新日期", status["panel_date"] or "-")
+        st.metric("最新行情日（交易日）", status["panel_date"] or "-")
     with b:
         st.markdown("""
         **股票池**：仅美股 ETF（46 只），已移除全部个股。包含宽基、行业主题、
@@ -626,7 +627,7 @@ with tab5:
         else:
             funded_report = rep.get("monthly_contribution_strategies", {})
             scenarios = "不追加 / 每月追加 $1,000" if funded_report else "不追加"
-            st.caption(f"最近报告：{timefmt.beijing(rep.get('generated_at'))} · 行情截至 {rep.get('panel_date')} · 场景：{scenarios}"
+            st.caption(f"最近报告：{timefmt.beijing(rep.get('generated_at'))} · 最新行情日 {rep.get('panel_date')} · 场景：{scenarios}"
                        f" · 最近行情更新成功 {rep.get('update', {}).get('ok', '—')} 个标的")
             if funded_report:
                 st.subheader("日报：不追加与每月追加 1,000 美元对照")
@@ -937,7 +938,7 @@ with tab8:
             df_rp = account_view(rp_state, nav_rp)
             rc = st.columns(4)
             with rc[0]: kpi("回放期末资产", f"${s_rp.get('nav', 0):,.0f}",
-                            f"截至 {s_rp.get('last_date')}")
+                            f"回放期末 {s_rp.get('last_date')}")
             with rc[1]: kpi("累计投入本金", f"${s_rp.get('total_invested_usd', 0):,.0f}",
                             f"入金 {s_rp.get('contribution_count', 0)} 次 / ${s_rp.get('contributions_usd', 0):,.0f}")
             with rc[2]: kpi("累计净盈亏", f"${s_rp.get('net_profit_usd', 0):,.0f}",
@@ -990,5 +991,5 @@ with tab8:
             st.caption("设定日期、策略与每月追加金额后点击「运行历史回放」查看结果。")
 
 st.divider()
-st.caption(f"数据截至 {status['panel_date']}｜行情缓存 {status['cached_symbols']} 个标的｜"
-           "本平台仅供研究使用，不构成投资建议。")
+st.caption(f"最新行情日（交易日）{status['panel_date']}｜上次更新 {timefmt.beijing(status['last_update'])}｜"
+           f"行情缓存 {status['cached_symbols']} 个标的｜本平台仅供研究使用，不构成投资建议。")

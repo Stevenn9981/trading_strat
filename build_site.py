@@ -73,7 +73,7 @@ let scene = 'strategies';
 
 const SCENES = [['strategies', '不追加入金'], ['monthly_contribution_strategies', '每月追加 $1,000']];
 document.getElementById('subtitle').textContent =
-  '数据截至 ' + (R.panel_date || '—') + ' ｜ 生成于 ' + (R.display?.generated_at || '—') +
+  '最新行情日 ' + (R.panel_date || '—') + ' ｜ 上次更新 ' + (R.display?.generated_at || '—') +
   ' ｜ ETF 股票池 ' + (R.universe_size || 0) + ' 只 ｜ 回测起点 ' + (R.default_start || '—');
 document.getElementById('panelDate').textContent = R.panel_date || '—';
 
@@ -82,7 +82,8 @@ const up = R.update || {}, failed = R.failed || [];
 status.className = 'status ' + (failed.length ? 'warn' : 'ok');
 status.textContent = '本次行情更新：成功 ' + (up.ok == null ? '—' : up.ok) + ' / ' +
   (up.symbols == null ? '—' : up.symbols) + ' 只，完成于 ' + (R.display?.finished || '—') +
-  (failed.length ? '；失败标的：' + failed.map(f => f.ticker).join('、') : '；无失败标的');
+  (failed.length ? '；失败标的：' + failed.map(f => f.ticker).join('、') : '；无失败标的') +
+  '。休市与周末无新交易日时，最新行情日不会变化；完成时间才是最后一次抓取时间。';
 
 function renderMetrics() {
   const rows = Object.entries(R[scene] || {}).map(([key, s]) => {
@@ -169,7 +170,7 @@ BODY = """</style>
   <header>
     <div><p class="eyebrow">ETF STRATEGY DAILY</p><h1>美股 ETF 选股策略日报</h1>
       <p class="sub" id="subtitle"></p></div>
-    <div class="stamp"><span id="panelDate"></span><small>行情截止</small></div>
+    <div class="stamp"><span id="panelDate"></span><small>最新行情日（交易日）</small></div>
   </header>
   <div class="status" id="status"></div>
   <section class="card">

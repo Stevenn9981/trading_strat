@@ -72,6 +72,8 @@ streamlit run app.py --server.port 8501
 - **时间口径**：`last_update.json` 与 `latest.json` 的时间戳统一写为带时区的 UTC ISO 8601（`timefmt.utc_now_iso`）；
   侧栏「上次更新」「最近报告」、静态日报与更新日志统一按北京时间（UTC+8）展示（`timefmt.beijing`）。
   历史无时区字符串按北京时间解释，因此本地与 GitHub Actions / Streamlit Cloud 的 UTC 容器显示一致。
+- **「最新行情日（交易日）」≠「上次更新」**：前者是数据覆盖到的最后一个交易日，后者是最后一次抓取完成时间。
+  周末与美股休市日没有新交易日时，最新行情日不会变化，属正常现象。
 
 ## 部署到 Streamlit Community Cloud + GitHub Actions
 
