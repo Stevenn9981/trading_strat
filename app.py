@@ -388,6 +388,7 @@ with tab2:
 
 # ------------------------------------------------------------ 当期选股
 with tab3:
+    st.caption("本页先展示最新目标权重；往下滚动到「当前持仓 → 目标持仓（调仓差额）」，可编辑当前持仓并试算买卖差额。")
     hold = current_holdings(result, panel, float(capital))
     names = uni.set_index("ticker")["company"].to_dict()
     types = uni.set_index("ticker")["asset_type"].to_dict()
@@ -442,7 +443,7 @@ with tab3:
 
     st.subheader("当前持仓 → 目标持仓（调仓差额）")
     cur_cfg = cfg.load_current_holdings()
-    with st.expander("编辑当前持仓（仅用于本页试算）"):
+    with st.expander("编辑当前持仓（仅用于本页试算）", expanded=True):
         st.caption("默认取自 `current_holdings.json`（初始为持仓截图录入值）。保存后立即影响本页试算与"
                    "「股票池与数据」的持仓标记。Streamlit Cloud 容器是临时的，重启会回到仓库里的版本；"
                    "要长期生效，请在 GitHub 网页编辑 `current_holdings.json`，或用下方按钮从模拟盘账簿导入"
