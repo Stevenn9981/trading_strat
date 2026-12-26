@@ -22,6 +22,8 @@ def main() -> int:
     ap.add_argument("--freq", choices=["2W", "ME"], default=None, help="重置时使用的调仓频率")
     ap.add_argument("--capital", type=float, default=None, help="重置时的初始资金")
     ap.add_argument("--mode", choices=["current_holdings", "cash"], default=None)
+    ap.add_argument("--monthly-contribution", type=float, default=None,
+                    help="重置时每月首个交易日的入金金额 (USD)")
     ap.add_argument("--reset", action="store_true", help="清空并重建模拟盘")
     ap.add_argument("--replay-from", default=None, help="历史回放起始日 YYYY-MM-DD")
     ap.add_argument("--replay-to", default=None, help="历史回放截止日 YYYY-MM-DD；默认最新行情日")
@@ -31,10 +33,12 @@ def main() -> int:
 
     conf = pstore.load_config()
     for key, val in (("strategy_key", args.strategy), ("rebalance_freq", args.freq),
-                     ("initial_capital", args.capital), ("initial_mode", args.mode)):
+                     ("initial_capital", args.capital), ("initial_mode", args.mode),
+                     ("monthly_contribution", args.monthly_contribution)):
         if val is not None:
             conf[key] = val
-    if any([args.strategy, args.freq, args.capital, args.mode]):
+    if any([args.strategy, args.freq, args.capital, args.mode,
+            args.monthly_contribution is not None]):
         pstore.save_config(conf)
         args.reset = True
     if args.reset:

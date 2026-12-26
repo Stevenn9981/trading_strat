@@ -24,6 +24,7 @@ def default_config() -> Dict:
         "initial_mode": "current_holdings",   # current_holdings | cash
         "start_date": "",                     # 空 = 创建时用最新数据日
         "overrides": {},                      # 策略参数覆盖
+        "monthly_contribution": 0.0,         # 每月首个交易日入金 (USD)，0 = 不追加
     }
 
 

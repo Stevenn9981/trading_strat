@@ -64,7 +64,7 @@ def cached_evaluate(key: str, params_json: str):
 @st.cache_data(ttl=3600, show_spinner="正在回放模拟交易...")
 def cached_replay(conf_json: str, start: str, end: Optional[str] = None):
     state_rp, nav_rp = paper_engine.replay(json.loads(conf_json), start, end_date=end)
-    return paper_engine.summary(state_rp), nav_rp
+    return paper_engine.summary(state_rp), nav_rp, state_rp
 
 
 def fmt_pct(x, digits=2):
@@ -93,6 +93,78 @@ def kpi(label, value, sub=""):
     st.markdown(f'<div class="kpi"><div class="lab">{label}</div>'
                 f'<div class="val">{value}</div><div class="sub">{sub}</div></div>',
                 unsafe_allow_html=True)
+
+
+def account_view(state, navdf):
+    """把账簿净值历史补成可展示口径：累计投入、净盈亏、剔除入金的 TWR 与对照。"""
+    df = navdf.copy()
+    df["date"] = pd.to_datetime(df["date"])
+    cap = float(state["initial_capital"])
+    invested = pd.Series(cap, index=df.index, dtype=float)
+    for item in state.get("contribution_log", []):
+        invested.loc[df["date"] >= pd.Timestamp(item["date"])] += float(item["amount"])
+    df["invested"] = invested
+    for src, fallback in (("twr", "nav"), ("qqq_twr", "qqq"), ("hold_twr", "hold")):
+        df[src] = df[src].fillna(df[fallback]) if src in df else df[fallback]
+    df["net_profit"] = df["nav"] - df["invested"]
+    return df
+
+
+def monthly_table(df):
+    """逐月汇总：月末资产、当月入金、TWR 收益、净盈亏与费用。"""
+    prev_inv, prev_twr = df["invested"].iloc[0], df["twr"].iloc[0]
+    rows = []
+    for period, part in df.groupby(df["date"].dt.to_period("M")):
+        last = part.iloc[-1]
+        rows.append({
+            "月份": str(period), "月末资产": last["nav"], "累计投入": last["invested"],
+            "当月入金": last["invested"] - prev_inv,
+            "当月收益 (TWR)": last["twr"] / prev_twr - 1 if prev_twr else 0.0,
+            "月末净盈亏": last["net_profit"], "当月费用": part["cost"].sum(),
+        })
+        prev_inv, prev_twr = last["invested"], last["twr"]
+    return pd.DataFrame(rows)
+
+
+def account_charts(df, title):
+    """账户资产构成（含累计投入阶梯与 TWR）+ 累计净盈亏面积图。"""
+    fig = go.Figure()
+    for name, col, color, width, dash in (
+        ("账户资产", "nav", BLUE, 2.4, None),
+        ("累计投入本金", "invested", GREY, 1.8, "dot"),
+        ("剔除入金 TWR 净值", "twr", GREEN, 1.8, "dash"),
+        ("QQQ 持有（同额入金）", "qqq", RED, 1.4, "dot"),
+        ("起始持仓不动（同额入金）", "hold", "#8b5cf6", 1.4, "dash"),
+    ):
+        fig.add_trace(go.Scatter(x=df["date"], y=df[col], name=name,
+                                 line=dict(color=color, width=width, dash=dash,
+                                           shape="hv" if col == "invested" else "linear")))
+    fig.update_layout(**PLOT_LAYOUT, title=f"{title}：账户资产 vs 累计投入",
+                      yaxis_title="账户价值 (USD)")
+    profit = go.Figure(go.Scatter(x=df["date"], y=df["net_profit"], name="累计净盈亏",
+                                  fill="tozeroy", line=dict(color=BLUE, width=1.8)))
+    profit.update_layout(**PLOT_LAYOUT, title=f"{title}：累计净盈亏（资产 − 累计投入）",
+                         yaxis_title="USD")
+    return fig, profit
+
+
+def show_month_detail(df, state):
+    """逐月明细表 + 入金明细表。"""
+    mt = monthly_table(df)
+    view = mt.copy()
+    for c in ["月末资产", "累计投入", "当月入金", "月末净盈亏", "当月费用"]:
+        view[c] = view[c].map(lambda v: f"${v:,.2f}")
+    view["当月收益 (TWR)"] = view["当月收益 (TWR)"].map(fmt_pct)
+    st.markdown("**逐月明细**（月末资产与累计投入含入金；当月收益按 TWR 剔除入金）")
+    st.dataframe(view, width="stretch", hide_index=True)
+    log = state.get("contribution_log", [])
+    if log:
+        flows = pd.DataFrame(log).rename(columns={
+            "date": "入金日", "amount": "入金金额", "nav_before": "入金前资产", "unit_nav": "入金前单位净值"})
+        flows["入金金额"] = flows["入金金额"].map(lambda v: f"${v:,.2f}")
+        flows["入金前资产"] = flows["入金前资产"].map(lambda v: f"${v:,.2f}")
+        st.markdown(f"**入金明细**（共 {len(flows)} 次，合计 ${sum(x['amount'] for x in log):,.0f}）")
+        st.dataframe(flows, width="stretch", hide_index=True)
 
 
 try:
@@ -229,8 +301,9 @@ st.caption(f"策略实际成交 {m['trade_count']} 笔｜固定手续费 ${m['fi
            f"滑点 ${m['slippage_usd']:,.2f}｜附加佣金 ${m['proportional_fee_usd']:,.2f}｜"
            f"累计成本 ${m['transaction_cost_usd']:,.2f}（已扣入净值）")
 
-tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
-    ["收益与资产曲线", "绩效指标", "当期选股", "调仓记录", "股票池与数据", "策略详解", "模拟交易"])
+tab1, tab2, tab3, tab4, tab5, tab6, tab7, tab8 = st.tabs(
+    ["收益与资产曲线", "绩效指标", "当期选股", "调仓记录", "股票池与数据", "策略详解",
+     "模拟交易", "历史回放"])
 
 # ------------------------------------------------------------ 收益与资产曲线
 with tab1:
@@ -608,18 +681,22 @@ with tab7:
             paper_engine.advance_to_latest(panel, pconf)
             st.rerun()
     else:
-        cc = st.columns(6)
-        with cc[0]: kpi("模拟盘总资产", f"${summ.get('nav', 0):,.0f}", f"起始 ${state['initial_capital']:,.0f}")
-        with cc[1]: kpi("累计收益", fmt_pct(summ.get("total_return")),
-                        f"年化 {fmt_pct(summ.get('ann_return'))}")
-        with cc[2]: kpi("相对 QQQ", fmt_pct(summ.get("excess_vs_qqq")),
-                        f"QQQ {fmt_pct(summ.get('qqq_return'))}")
-        with cc[3]: kpi("相对持仓不动", fmt_pct(summ.get("excess_vs_hold")),
-                        f"不动 {fmt_pct(summ.get('hold_return'))}")
-        with cc[4]: kpi("运行交易日", f"{summ.get('days', 0)}",
-                        f"{summ.get('start_date')} ~ {summ.get('last_date')}")
-        with cc[5]: kpi("交易 / 累计成本", f"{summ.get('trades', 0)} 笔",
-                        f"${summ.get('cost_total', 0):,.2f}")
+        c = st.columns(4)
+        with c[0]: kpi("模拟盘总资产", f"${summ.get('nav', 0):,.0f}", f"起始 ${state['initial_capital']:,.0f}")
+        with c[1]: kpi("累计投入本金", f"${summ.get('total_invested_usd', state['initial_capital']):,.0f}",
+                       f"入金 {summ.get('contribution_count', 0)} 次 / ${summ.get('contributions_usd', 0):,.0f}")
+        with c[2]: kpi("累计净盈亏", f"${summ.get('net_profit_usd', 0):,.0f}", "资产 − 累计投入（已扣费用）")
+        with c[3]: kpi("累计收益 (TWR)", fmt_pct(summ.get("total_return")),
+                       f"年化 {fmt_pct(summ.get('ann_return'))}")
+        c = st.columns(4)
+        with c[0]: kpi("相对 QQQ", fmt_pct(summ.get("excess_vs_qqq")),
+                       f"QQQ {fmt_pct(summ.get('qqq_return'))}")
+        with c[1]: kpi("相对持仓不动", fmt_pct(summ.get("excess_vs_hold")),
+                       f"不动 {fmt_pct(summ.get('hold_return'))}")
+        with c[2]: kpi("运行交易日", f"{summ.get('days', 0)}",
+                       f"{summ.get('start_date')} ~ {summ.get('last_date')}")
+        with c[3]: kpi("交易 / 累计成本", f"{summ.get('trades', 0)} 笔",
+                       f"${summ.get('cost_total', 0):,.2f}")
         st.caption(f"账簿成本：固定手续费 ${summ['fixed_fees_usd']:,.2f}、滑点 ${summ['slippage_usd']:,.2f}、"
                    f"附加佣金 ${summ['proportional_fee_usd']:,.2f}、旧流水未拆分成本 ${summ['legacy_unitemized_cost_usd']:,.2f}。")
         nxt = paper_engine.next_rebalance(panel, state["rebalance_freq"], state["last_date"])
@@ -627,23 +704,17 @@ with tab7:
         account_name = SPECS[account_key].name if account_key in SPECS else f"{account_key}（已下架）"
         st.caption(f"当前策略：{account_name}｜"
                    f"{'双周' if state['rebalance_freq'] == '2W' else '月度'}调仓｜"
+                   f"每月追加 ${float(state.get('monthly_contribution', 0) or 0):,.0f}｜"
                    f"下一次调仓：{nxt or '待新行情数据（已推进到最新交易日）'}")
 
-        navdf = pd.DataFrame(state["nav_history"])
+        navdf = account_view(state, pd.DataFrame(state["nav_history"]))
         if len(navdf) > 1:
-            navdf["date"] = pd.to_datetime(navdf["date"])
-            fig = go.Figure()
-            fig.add_trace(go.Scatter(x=navdf["date"], y=navdf["nav"], name="模拟盘",
-                                     line=dict(color=BLUE, width=2.4)))
-            fig.add_trace(go.Scatter(x=navdf["date"], y=navdf["qqq"], name="QQQ 持有（不扣费）",
-                                     line=dict(color=GREY, width=1.6, dash="dot")))
-            fig.add_trace(go.Scatter(x=navdf["date"], y=navdf["hold"], name="起始持仓不动",
-                                     line=dict(color=GREEN, width=1.6, dash="dash")))
-            fig.update_layout(**PLOT_LAYOUT, title="模拟盘净值 vs 基准", yaxis_title="账户价值 (USD)")
-            st.plotly_chart(fig, width="stretch")
+            f1, f2 = account_charts(navdf, "模拟盘")
+            st.plotly_chart(f1, width="stretch")
+            st.plotly_chart(f2, width="stretch")
         else:
             st.info("模拟盘刚建立，尚无新交易日数据。每日收盘后的自动任务会推进一天；"
-                    "也可用下方「历史回放」立刻看到按策略运行一段时间后的结果。")
+                    "要看更长历史，请切到「历史回放」页。")
 
         c1, c2 = st.columns(2)
         with c1:
@@ -668,7 +739,7 @@ with tab7:
             else:
                 st.caption("尚无实际成交。")
 
-        with st.expander("模拟盘配置（修改后重建账户）"):
+        with st.expander("模拟盘配置与每月入金"):
             nc_key = st.selectbox("策略", ORDER, index=ORDER.index(pconf["strategy_key"]),
                                   format_func=lambda k: SPECS[k].name, key="pc_key")
             nc_freq = st.radio("调仓频率", ["2W", "ME"], horizontal=True,
@@ -679,75 +750,130 @@ with tab7:
                                    index=0 if pconf["initial_mode"] == "current_holdings" else 1,
                                    format_func=lambda x: "当前持仓 + 现金" if x == "current_holdings" else "全部现金",
                                    key="pc_mode")
-            if st.button("保存并重建模拟盘"):
-                newconf = {**pconf, "strategy_key": nc_key, "rebalance_freq": nc_freq,
-                           "initial_capital": float(nc_cap), "initial_mode": nc_mode,
-                           "start_date": ""}
-                paper_store.save_config(newconf)
-                paper_store.clear()
-                paper_engine.advance_to_latest(panel, newconf)
-                st.cache_data.clear()
-                st.rerun()
+            nc_amount = st.number_input("每月追加 (USD)", min_value=0,
+                                        value=int(float(state.get("monthly_contribution",
+                                                                  pconf.get("monthly_contribution", 0)) or 0)),
+                                        step=100, key="pc_amount",
+                                        help="起始月不追加；从次月起每月首个交易日收盘前入金，现金参与当日调仓。")
+            st.caption("「保存入金设定」不重建账户，历史账簿保持不变，从下一个月首开始生效；"
+                       "「保存并重建」会清空账簿按新配置重新开始。")
+            b1, b2 = st.columns(2)
+            with b1:
+                if st.button("保存入金设定（不重建账户）"):
+                    conf = {**pconf, "monthly_contribution": float(nc_amount)}
+                    paper_store.save_config(conf)
+                    state["monthly_contribution"] = float(nc_amount)
+                    paper_store.save_state(state)
+                    st.cache_data.clear()
+                    st.rerun()
+            with b2:
+                if st.button("保存并重建模拟盘"):
+                    newconf = {**pconf, "strategy_key": nc_key, "rebalance_freq": nc_freq,
+                               "initial_capital": float(nc_cap), "initial_mode": nc_mode,
+                               "monthly_contribution": float(nc_amount), "start_date": ""}
+                    paper_store.save_config(newconf)
+                    paper_store.clear()
+                    paper_engine.advance_to_latest(panel, newconf)
+                    st.cache_data.clear()
+                    st.rerun()
+        show_month_detail(navdf, state)
 
-        st.subheader("历史回放：如果更早开始按这个策略做")
-        st.caption("用与模拟盘完全相同的账簿、成本与信号口径，把起点放到历史某一天，"
-                   "推进到选定截止日（默认当天，北京时间；晚于数据日等价于最新行情日）。"
-                   "起始日默认 2026-01-01，非交易日自动取此前最近交易日。"
-                   "这是基于历史数据的假设推演，不是真实前向交易。")
-        r1, r2, r3, r4 = st.columns([1, 1, 1, 1])
-        with r1:
-            rp_start = st.date_input("回放起始日", pd.Timestamp("2026-01-01").date(),
-                                     min_value=pd.Timestamp(panel.dates[0]).date(),
-                                     max_value=pd.Timestamp(panel.dates[-1]).date())
-        with r2:
-            rp_end = st.date_input("回放截止日", TODAY_BJ,
-                                   min_value=pd.Timestamp(panel.dates[0]).date(),
-                                   max_value=TODAY_BJ)
-        with r3:
-            rp_key = st.selectbox("回放策略", ORDER, index=ORDER.index(pconf["strategy_key"]),
-                                  format_func=lambda k: SPECS[k].name, key="rp_key")
-        with r4:
-            rp_freq = st.radio("回放调仓频率", ["2W", "ME"], horizontal=True,
-                               index=["2W", "ME"].index(pconf["rebalance_freq"]), key="rp_freq")
-        r5, r6 = st.columns([1, 3])
-        with r5:
-            rp_amount = st.number_input("每月追加 (USD)", min_value=0, value=0, step=100,
-                                        help="起始月不追加；从次月起每月首个交易日入金。", key="rp_amount")
-        with r6:
-            st.caption("起始月不追加，从次月起每月首个交易日收盘前入金，现金参与当日调仓；"
-                       "QQQ 持有与起始持仓不动对照同额入金。累计收益、年化与超额均剔除入金（TWR），"
-                       "期末资产与净盈亏包含入金；不影响真实模拟盘账簿。")
-        if rp_end < rp_start:
-            st.error("回放截止日不能早于回放起始日")
+# ------------------------------------------------------------ 历史回放
+with tab8:
+    st.subheader("历史回放：如果更早开始按这个策略做")
+    st.caption("用与模拟盘完全相同的账簿、成本与信号口径，把起点放到历史某一天，"
+               "推进到选定截止日（默认当天，北京时间；晚于数据日等价于最新行情日）。"
+               "起始日默认 2026-01-01，非交易日自动取此前最近交易日。"
+               "这是基于历史数据的假设推演，不是真实前向交易。")
+    rp_base = paper_store.load_config()
+    r1, r2, r3, r4 = st.columns([1, 1, 1, 1])
+    with r1:
+        rp_start = st.date_input("回放起始日", pd.Timestamp("2026-01-01").date(),
+                                 min_value=pd.Timestamp(panel.dates[0]).date(),
+                                 max_value=pd.Timestamp(panel.dates[-1]).date())
+    with r2:
+        rp_end = st.date_input("回放截止日", TODAY_BJ,
+                               min_value=pd.Timestamp(panel.dates[0]).date(),
+                               max_value=TODAY_BJ)
+    with r3:
+        rp_key = st.selectbox("回放策略", ORDER, index=ORDER.index(rp_base["strategy_key"]),
+                              format_func=lambda k: SPECS[k].name, key="rp_key")
+    with r4:
+        rp_freq = st.radio("回放调仓频率", ["2W", "ME"], horizontal=True,
+                           index=["2W", "ME"].index(rp_base["rebalance_freq"]), key="rp_freq")
+    r5, r6 = st.columns([1, 3])
+    with r5:
+        rp_amount = st.number_input("每月追加 (USD)", min_value=0, value=0, step=100,
+                                    help="起始月不追加；从次月起每月首个交易日入金。", key="rp_amount")
+    with r6:
+        st.caption("起始月不追加，从次月起每月首个交易日收盘前入金，现金参与当日调仓；"
+                   "QQQ 持有与起始持仓不动对照同额入金。收益、年化与超额均剔除入金（TWR），"
+                   "期末资产与净盈亏包含入金；不影响真实模拟盘账簿。")
+    if rp_end < rp_start:
+        st.error("回放截止日不能早于回放起始日")
+    else:
+        if st.button("运行历史回放", type="primary"):
+            rp_conf = {**rp_base, "strategy_key": rp_key, "rebalance_freq": rp_freq,
+                       "monthly_contribution": float(rp_amount)}
+            st.session_state["rp"] = (json.dumps(rp_conf, sort_keys=True, default=str),
+                                      str(rp_start), str(rp_end), float(rp_amount))
+        rp = st.session_state.get("rp")
+        if rp and len(rp) == 4 and rp[1:] == (str(rp_start), str(rp_end), float(rp_amount)):
+            s_rp, nav_rp, rp_state = cached_replay(rp[0], rp[1], rp[2])
+            df_rp = account_view(rp_state, nav_rp)
+            rc = st.columns(4)
+            with rc[0]: kpi("回放期末资产", f"${s_rp.get('nav', 0):,.0f}",
+                            f"截至 {s_rp.get('last_date')}")
+            with rc[1]: kpi("累计投入本金", f"${s_rp.get('total_invested_usd', 0):,.0f}",
+                            f"入金 {s_rp.get('contribution_count', 0)} 次 / ${s_rp.get('contributions_usd', 0):,.0f}")
+            with rc[2]: kpi("累计净盈亏", f"${s_rp.get('net_profit_usd', 0):,.0f}",
+                            "资产 − 累计投入（已扣费用）")
+            with rc[3]: kpi("累计收益 (TWR)", fmt_pct(s_rp.get("total_return")),
+                            f"年化 {fmt_pct(s_rp.get('ann_return'))}")
+            rc = st.columns(4)
+            with rc[0]: kpi("相对 QQQ", fmt_pct(s_rp.get("excess_vs_qqq")),
+                            f"QQQ {fmt_pct(s_rp.get('qqq_return'))}")
+            with rc[1]: kpi("相对持仓不动", fmt_pct(s_rp.get("excess_vs_hold")),
+                            f"不动 {fmt_pct(s_rp.get('hold_return'))}")
+            with rc[2]: kpi("交易 / 累计成本", f"{s_rp.get('trades', 0)} 笔",
+                            f"${s_rp.get('cost_total', 0):,.2f}")
+            with rc[3]: kpi("运行交易日", f"{s_rp.get('days', 0)}",
+                            f"{s_rp.get('start_date')} ~ {s_rp.get('last_date')}")
+
+            f1, f2 = account_charts(df_rp, "历史回放")
+            st.plotly_chart(f1, width="stretch")
+            st.caption("「累计投入本金」为阶梯线，每次月首入金跃升；它与账户资产的差额即累计净盈亏。"
+                       "「剔除入金 TWR 净值」按初始本金折算，用于比较不含入金的收益轨迹；"
+                       "两个对照同样按相同金额入金，因此可直接比较。")
+            st.plotly_chart(f2, width="stretch")
+            show_month_detail(df_rp, rp_state)
+
+            h1, h2 = st.columns(2)
+            with h1:
+                st.markdown("**回放期末持仓账簿**")
+                ht = paper_engine.holdings_table(rp_state, panel)
+                if len(ht):
+                    hshow = ht.copy()
+                    hshow["weight"] = hshow["weight"].map(fmt_pct)
+                    for col in ["shares", "price", "value", "pnl"]:
+                        hshow[col] = hshow[col].round(2)
+                    st.dataframe(hshow[["ticker", "shares", "price", "value", "weight", "pnl"]].rename(columns={
+                        "ticker": "代码", "shares": "份额", "price": "复权价",
+                        "value": "市值", "weight": "权重", "pnl": "浮动盈亏"}),
+                        width="stretch", hide_index=True)
+            with h2:
+                st.markdown("**成交流水（最近 100 笔）**")
+                tr = pd.DataFrame(rp_state["trades"])
+                if len(tr):
+                    st.dataframe(trade_table(tr.tail(100).iloc[::-1]), width="stretch", hide_index=True)
+                else:
+                    st.caption("回放区间内无实际成交。")
+            st.caption(f"成本拆分：固定手续费 ${s_rp.get('fixed_fees_usd', 0):,.2f}、"
+                       f"滑点 ${s_rp.get('slippage_usd', 0):,.2f}、"
+                       f"附加佣金 ${s_rp.get('proportional_fee_usd', 0):,.2f}。"
+                       "信号在周期末确认、下一交易日收盘成交，缺报价或阈值未达时整次跳过。")
         else:
-            if st.button("运行历史回放", type="primary"):
-                rp_conf = {**pconf, "strategy_key": rp_key, "rebalance_freq": rp_freq,
-                           "monthly_contribution": float(rp_amount)}
-                st.session_state["rp"] = (json.dumps(rp_conf, sort_keys=True, default=str),
-                                          str(rp_start), str(rp_end), float(rp_amount))
-            rp = st.session_state.get("rp")
-            if rp and len(rp) == 4 and rp[1:] == (str(rp_start), str(rp_end), float(rp_amount)):
-                s_rp, nav_rp = cached_replay(rp[0], rp[1], rp[2])
-                nav_rp["date"] = pd.to_datetime(nav_rp["date"])
-                fig = go.Figure()
-                fig.add_trace(go.Scatter(x=nav_rp["date"], y=nav_rp["nav"], name="策略模拟盘",
-                                         line=dict(color=BLUE, width=2.4)))
-                fig.add_trace(go.Scatter(x=nav_rp["date"], y=nav_rp["qqq"], name="QQQ 持有（不扣费）",
-                                         line=dict(color=GREY, width=1.6, dash="dot")))
-                fig.add_trace(go.Scatter(x=nav_rp["date"], y=nav_rp["hold"], name="起始持仓不动",
-                                         line=dict(color=GREEN, width=1.6, dash="dash")))
-                fig.update_layout(**PLOT_LAYOUT, title="历史回放净值", yaxis_title="账户价值 (USD)")
-                st.plotly_chart(fig, width="stretch")
-                rc = st.columns(5)
-                with rc[0]: kpi("回放期末", f"${s_rp.get('nav', 0):,.0f}",
-                                f"累计投入 ${s_rp.get('total_invested_usd', 0):,.0f}")
-                with rc[1]: kpi("累计收益 (TWR)", fmt_pct(s_rp.get("total_return")),
-                                f"年化 {fmt_pct(s_rp.get('ann_return'))}｜净盈亏 ${s_rp.get('net_profit_usd', 0):,.0f}")
-                with rc[2]: kpi("相对 QQQ", fmt_pct(s_rp.get("excess_vs_qqq")), f"QQQ {fmt_pct(s_rp.get('qqq_return'))}")
-                with rc[3]: kpi("相对持仓不动", fmt_pct(s_rp.get("excess_vs_hold")), "")
-                with rc[4]: kpi("交易 / 成本", f"{s_rp.get('trades', 0)} 笔", f"${s_rp.get('cost_total', 0):,.2f}")
-            else:
-                st.caption("设定日期后点击「运行历史回放」查看结果。")
+            st.caption("设定日期、策略与每月追加金额后点击「运行历史回放」查看结果。")
 
 st.divider()
 st.caption(f"数据截至 {status['panel_date']}｜行情缓存 {status['cached_symbols']} 个标的｜"

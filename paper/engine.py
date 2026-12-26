@@ -89,7 +89,7 @@ def create_state(conf: Dict, panel: Panel, start_date: Optional[str] = None) -> 
         "initial_capital": capital,
         "initial_mode": conf.get("initial_mode", "current_holdings"),
         "monthly_contribution": contribution,
-        "contributions": 0.0,
+        "contributions": 0.0, "contribution_log": [],
         "units": capital, "qqq_units": capital, "hold_units": capital,
         "start_date": str(start.date()),
         "last_date": str(start.date()),
@@ -175,6 +175,11 @@ def step(state: Dict, panel: Panel, date: pd.Timestamp, sig: pd.DataFrame) -> No
         qu, hu = unit_of("qqq"), unit_of("hold")
         if nav_pre > 0 and qu and qu > 0 and hu and hu > 0:
             # 按入金前单位净值增加份额：收益率不受外部现金流影响，对照同额入金
+            state["contribution_log"].append({
+                "date": str(date.date()), "amount": flow,
+                "nav_before": round(nav_pre, 2),
+                "unit_nav": round(nav_pre / state["units"], 6),
+            })
             state["units"] += flow / (nav_pre / state["units"])
             state["qqq_units"] += flow / qu
             state["hold_units"] += flow / hu
@@ -212,6 +217,7 @@ def advance(state: Dict, panel: Panel, end_date: Optional[str] = None,
             persist: bool = True, sig: Optional[pd.DataFrame] = None) -> Dict:
     """从 last_date 之后逐日推进到最新（或 end_date）。"""
     state.setdefault("contributions", 0.0)
+    state.setdefault("contribution_log", [])
     state.setdefault("units", float(state["initial_capital"]))
     state.setdefault("qqq_units", float(state["initial_capital"]))
     state.setdefault("hold_units", float(state["initial_capital"]))
@@ -242,6 +248,12 @@ def advance_to_latest(panel: Optional[Panel] = None,
         pstore.save_config(conf)
         pstore.save_state(state)
         created = True
+    else:
+        # 月供改动不重建账户：从下一个月首开始生效，历史账簿保持不变
+        amount = float(conf.get("monthly_contribution", 0) or 0)
+        if amount != float(state.get("monthly_contribution", 0) or 0):
+            state["monthly_contribution"] = amount
+            pstore.save_state(state)
     out = advance(state, panel)
     out["created"] = created
     return out
@@ -302,6 +314,7 @@ def summary(state: Dict) -> Dict:
         "legacy_unitemized_cost_usd": max(0.0, round(total - fixed - slip - prop, 8)),
         "strategy_key": state["strategy_key"], "rebalance_freq": state["rebalance_freq"],
         "contributions_usd": float(state.get("contributions", 0)),
+        "contribution_count": len(state.get("contribution_log", [])),
         "total_invested_usd": float(state["initial_capital"]) + float(state.get("contributions", 0)),
         "net_profit_usd": float(last["nav"]) - float(state["initial_capital"])
                           - float(state.get("contributions", 0)),
