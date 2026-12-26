@@ -230,7 +230,7 @@ st.caption(f"策略实际成交 {m['trade_count']} 笔｜固定手续费 ${m['fi
            f"累计成本 ${m['transaction_cost_usd']:,.2f}（已扣入净值）")
 
 tab1, tab2, tab3, tab4, tab5, tab6, tab7 = st.tabs(
-    ["收益与资产曲线", "绩效指标", "当期选股", "调仓记录", "股票池与数据", "策略手册", "模拟交易"])
+    ["收益与资产曲线", "绩效指标", "当期选股", "调仓记录", "股票池与数据", "策略详解", "模拟交易"])
 
 # ------------------------------------------------------------ 收益与资产曲线
 with tab1:
@@ -472,16 +472,111 @@ with tab5:
     if status["failed_tickers"]:
         st.warning(f"上次更新失败标的：{', '.join(status['failed_tickers'])}")
 
-# ------------------------------------------------------------ 策略手册
+# ------------------------------------------------------------ 策略详解
+PARAM_LABELS = {
+    "rebalance_freq": "调仓检查频率：ME 月末 / 2W 双周", "rebalance_band": "权重偏差阈值（小数，0.10=10 个百分点）",
+    "core_asset": "核心标的", "core_weight": "核心腿内部的核心占比",
+    "satellite_weight": "卫星腿占组合的比例", "satellite_basket": "卫星候选篮子",
+    "satellite_ma": "卫星腿趋势均线（交易日）", "momentum_lookback": "动量回看窗口（交易日）",
+    "momentum_skip": "动量跳过最近 N 日", "long_momentum": "长动量窗口（诊断用）",
+    "vol_lookback": "波动率窗口（交易日）", "ma_window": "大盘择时均线（交易日）",
+    "weighting": "卫星加权方式", "max_weight": "单标的权重上限",
+    "max_ann_vol": "标的可交易的最大年化波动", "min_history": "标的最少历史天数",
+    "buffer_mult": "留任缓冲倍数", "regime_filter": "是否启用大盘择时降仓",
+    "defensive_asset": "防御/现金替代标的", "exposure_floor": "弱市保留的风险仓位",
+    "top_n": "卫星持仓数", "alpha_on": "状态向好时核心腿占比", "alpha_off": "状态转弱时核心腿占比",
+    "state_ma": "状态均线（交易日）", "state_momentum": "状态动量窗口（交易日）",
+    "market_asset": "判断市场状态的标的", "core_ma": "核心腿均线（交易日）",
+    "vol_window": "波动预算窗口（交易日）", "momentum_vol_window": "动量腿波动窗口（交易日）",
+    "target_vol": "目标年化波动", "risk_months": "满额暴露的月份",
+    "off_season_exposure": "淡季（6–9 月）暴露倍数", "gold_share": "防御仓中 GLDM 的比例",
+    "fee_per_order": "每笔固定手续费 (USD)", "slippage": "单边滑点（小数）",
+}
+
+STRATEGY_GUIDES = {
+    "qqq_sector_alpha": {
+        "intro": "固定 60% QQQ 核心 + 40% 单只科技动量卫星，核心不择时、不降仓。",
+        "steps": [
+            "篮子为 SMH/SOXX/VGT/XLK/IGV；用复权收盘价算 63 日动量 `P_T / P_(T-63) − 1`、100 日均线、63 日年化波动（日收益滚动标准差 × √252）、历史有效天数。",
+            "合格条件（同时满足）：收盘价 > 100 日均线、63 日动量 > 0、历史 ≥ 252 日、年化波动 ≤ 60%。",
+            "合格者按 63 日动量降序取第 1 名（`top_n=1`，`buffer_mult=1` 无留任缓冲）；一只都不合格时，卫星 40% 全部转 SGOV。",
+            "权重：QQQ 固定 `1 − satellite_weight` = 60%；卫星 40% 按逆波动率 `1/vol` 归一化分配（单标的上限 60%），只选 1 只时即全额给它。",
+            "可选开关（默认关）：`regime_filter` 打开后，QQQ 跌破 200 日均线时把风险仓位乘 50%，余下转 SGOV。",
+        ],
+        "params": ["rebalance_freq", "rebalance_band", "core_asset", "satellite_weight",
+                   "satellite_basket", "momentum_lookback", "satellite_ma", "vol_lookback",
+                   "min_history", "max_ann_vol", "top_n", "weighting", "max_weight",
+                   "regime_filter", "ma_window", "exposure_floor"],
+        "notes": "行业集中度高，收益依赖成长股行情；band=0，检查日只要目标变化就成交。核心腿始终承担纳指风险。",
+    },
+    "vol_target_alpha": {
+        "intro": "核心腿与动量腿按市场状态混合，叠加日历暴露、8.5% 波动预算与含黄金的防御仓。",
+        "steps": [
+            "**核心腿**：QQQ 占 60%、科技腿占 40%。QQQ 在 100 日均线上且历史 ≥ 252 日，60% 给 QQQ，否则给 SGOV；科技腿从 SMH/SOXX/VGT/XLK/IGV 按 63 日动量选最强 1 只（价 > 100 日均线、动量 > 0、历史 ≥ 252 日、126 日年化波动 ≤ 75%），按 `1/vol` 归一化，无合格转 SGOV。",
+            "**动量腿**：从 20 只风险资产（QQQ/SPY/RSP/AVUV/IWM/VTI/VXUS、5 只科技、XLV/XLF/XLE/XLI、GLDM/GLD/VNQ/EWY）按 63 日动量选最强 1 只；筛选同上但波动用 63 日窗口，权重上限 60%，留任缓冲 1.5；余款与无合格时都转 SGOV。",
+            "**状态混合**：QQQ 在 100 日均线上且 252 日动量 > 0 时，核心腿占 25%、动量腿 75%；否则核心腿占 95%、动量腿 5%。",
+            "**日历**：信号日在 10、11、12、1、2、3、4、5 月满额暴露；6–9 月把整组权重乘 0.60。",
+            "**波动预算**：把上述目标按日展开（前一日权重 × 当日收益）算组合收益，取 126 日滚动标准差 × √252 得已实现波动；`暴露 = min(1, 0.085 / 已实现波动)`，各权重乘该暴露。",
+            "**防御仓**：剩余现金（含已有 SGOV）按 70% SGOV + 30% GLDM 分配；最后由成交引擎按 10 个百分点阈值决定是否真的调仓。",
+        ],
+        "params": ["rebalance_freq", "rebalance_band", "core_weight", "alpha_on", "alpha_off",
+                   "state_ma", "state_momentum", "market_asset", "momentum_lookback",
+                   "vol_window", "momentum_vol_window", "target_vol", "risk_months",
+                   "off_season_exposure", "gold_share", "min_history", "max_ann_vol",
+                   "max_weight", "buffer_mult"],
+        "notes": "日历与状态开关是在同一段历史上挖掘出来的，存在样本内拟合风险；目标波动是仓位缩放依据，不是亏损上限。默认月度检查，10 个百分点阈值会跳过小幅漂移。",
+    },
+    "cash_core_band": {
+        "intro": "固定 80% SGOV、10% GLDM、10% QQQ，用 2 个百分点阈值少交易。",
+        "steps": [
+            "每个检查日的目标权重恒定：SGOV 0.80 / GLDM 0.10 / QQQ 0.10；某标的当日无有效价格时不给权重。",
+            "成交引擎在下一交易日收盘执行：`band=0.02`，若持仓名单未变且所有标的实际权重与目标偏差都 < 2 个百分点，整次跳过。",
+            "其余时间份额不变、权重随价格漂移；现金不计息，不借款。",
+        ],
+        "params": ["rebalance_freq", "rebalance_band", "fee_per_order", "slippage"],
+        "notes": "收益主要来自短债（复权价含分红再投），少量黄金与纳指；少交易是为了省每笔 $2 固定费。短债收益受利率变化影响，黄金与科技股均可能下跌。",
+    },
+}
+
+
+def repro_steps(key: str) -> list:
+    d = default_params(key)
+    freq = "ME（每月最后一个交易日）" if d["rebalance_freq"] == "ME" else "2W（双周桶最后一个交易日）"
+    band = 100 * d["rebalance_band"]
+    return [
+        "**数据**：`data_cache/panel_adj_close.parquet`，49 只 ETF 的复权收盘价，留 ≥ 252 个交易日预热。",
+        f"**日历**：`rebalance_dates(panel.dates, freq)`，当前默认 `{freq}`；ME 按 (年,月) 分组取最后一个交易日，2W 按 (ISO 年, (ISO 周号−1)//2) 分桶取最后一个交易日。",
+        "**算信号**：每个信号日 T 收盘后，只用 ≤ T 的数据按上面的规则算目标权重；面板最后一天的临时信号不成交。",
+        f"**成交**：T+1 收盘按目标权重调仓，每笔 $2 固定费 + 单边 0.10% 滑点（`fee_per_order`={d['fee_per_order']:g}、`slippage`={d['slippage']:g}）；权重偏差阈值 {band:g} 个百分点，名单不变且偏差未达阈值时整次跳过；缺报价或资金不足也不硬性成交。",
+        "**持有**：两次成交之间份额不变、权重随价格漂移；买入资金不足按比例缩量，现金不计息。",
+        "**核对**：界面「当期选股」看最新目标、「调仓记录」看已成交；命令行用 `python daily_update.py --report-only` 或 `runner.evaluate(key, overrides)` 复算。",
+    ]
+
+
 with tab6:
-    st.subheader("策略手册：进攻、控波与防守")
+    st.subheader("策略详解：规则、参数与复现")
     info = pd.DataFrame([{
         "策略": SPECS[k].name, "定位": SPECS[k].badge, "风险": SPECS[k].risk,
         "默认规则": SPECS[k].summary, "取舍": SPECS[k].rationale,
     } for k in ORDER])
     st.dataframe(info, width="stretch", hide_index=True)
-    st.caption("控波策略按市场状态调整核心腿与动量腿的比例，叠加日历暴露、8.5% 波动预算与含黄金的防御仓，和进攻策略共享部分信号但不是同一组合；"
-               "防守策略承担的股票风险较少，应同时比较年化收益、最大回撤和换手，而不是只比收益排名。")
+    subtabs = st.tabs([f"{SPECS[k].badge}｜{SPECS[k].name}" for k in ORDER])
+    for sub, k in zip(subtabs, ORDER):
+        guide = STRATEGY_GUIDES[k]
+        with sub:
+            st.markdown(f"**{SPECS[k].badge} · 风险 {SPECS[k].risk}**　{guide['intro']}")
+            st.markdown("**完整规则**（每个调仓信号日 T，只用 T 及之前的数据）")
+            for i, line in enumerate(guide["steps"], 1):
+                st.markdown(f"{i}. {line}")
+            st.markdown("**默认参数**（侧栏可改，改动只影响当前回测）")
+            d = default_params(k)
+            st.dataframe(pd.DataFrame([{
+                "参数": x, "默认值": str(d.get(x, "-")), "含义": PARAM_LABELS.get(x, ""),
+            } for x in guide["params"]]), width="stretch", hide_index=True)
+            st.markdown("**照此复现**")
+            for i, line in enumerate(repro_steps(k), 1):
+                st.markdown(f"{i}. {line}")
+            st.caption(guide["notes"])
     st.caption("双周和月度只是同一策略的两种调仓频率。指标随区间、频率和成本变化，详见「绩效指标」页。")
 
 # ------------------------------------------------------------ 模拟交易
