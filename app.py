@@ -389,7 +389,9 @@ with tab2:
 # ------------------------------------------------------------ 当期选股
 with tab3:
     st.caption("本页先展示最新目标权重；往下滚动到「当前持仓 → 目标持仓（调仓差额）」，可编辑当前持仓并试算买卖差额。")
-    hold = current_holdings(result, panel, float(capital))
+    trial_cap = st.number_input("试算账户规模 (USD)（只影响本页金额展示，不改回测）",
+                                1000, 10_000_000, int(capital), 500, key="trial_capital")
+    hold = current_holdings(result, panel, float(trial_cap))
     names = uni.set_index("ticker")["company"].to_dict()
     types = uni.set_index("ticker")["asset_type"].to_dict()
     hold.insert(1, "名称", hold["ticker"].map(names))
@@ -428,10 +430,11 @@ with tab3:
         def_w = hold.loc[hold["ticker"].isin(cfg.DEFENSIVE_ASSETS), "weight"].sum()
         risk_w = hold["weight"].sum() - def_w
         cash_w = max(0.0, 1.0 - hold["weight"].sum())
-        st.markdown(f'<div class="card">参考账户 ${capital:,.0f} · '
+        st.markdown(f'<div class="card">试算账户 ${trial_cap:,.0f} · '
                     f'<b>风险资产 {fmt_pct(risk_w)}</b> · <b>防御资产 {fmt_pct(def_w)}</b> · '
                     f'<b>现金 {fmt_pct(cash_w)}</b>。<br/><span class="note">'
-                    f'目标金额按参考账户折算，参考股数使用最新收盘价；两者均未预扣交易成本，也非实际持仓。'
+                    f'目标金额与参考股数按试算账户规模折算（参考股数用最新收盘价），均未预扣交易成本，也非实际持仓；'
+                    f'修改侧栏「初始本金」才会改变回测结果。'
                     f'</span></div>', unsafe_allow_html=True)
     with c2:
         fig = go.Figure(go.Bar(x=hold["weight"] * 100, y=hold["ticker"], orientation="h",
@@ -490,7 +493,7 @@ with tab3:
     cash_cur = cur_cfg["cash_weight"]
     tgt = hold.set_index("ticker")["weight"].rename("目标权重")
     diff = pd.concat([cur, tgt], axis=1).fillna(0.0)
-    _, _, orders = rebalance(diff["当前权重"].to_numpy() * capital, cash_cur * capital,
+    _, _, orders = rebalance(diff["当前权重"].to_numpy() * trial_cap, cash_cur * trial_cap,
                              diff["目标权重"].to_numpy(), fee_per_order=p["fee_per_order"],
                              rate=p["commission"] + p["slippage"], band=p["rebalance_band"])
     diff["试算成交额 (USD)"] = orders
@@ -503,7 +506,8 @@ with tab3:
     st.dataframe(diff.rename_axis("标的").reset_index(), width="stretch", hide_index=True)
     buy, sell = orders[orders > 0].sum(), -orders[orders < 0].sum()
     order_count = np.count_nonzero(orders)
-    st.caption(f"从当前持仓配置（可在本节上方编辑）试算，非回测成交：买入 ${buy:,.2f}、卖出 ${sell:,.2f}，共 {order_count} 笔；"
+    st.caption(f"按试算账户规模 ${trial_cap:,.0f} 与当前持仓配置（可在本节上方编辑）折算，非回测成交："
+               f"买入 ${buy:,.2f}、卖出 ${sell:,.2f}，共 {order_count} 笔；"
                f"固定手续费 ${order_count * p['fee_per_order']:,.2f}，滑点 ${(buy + sell) * p['slippage']:,.2f}，"
                f"附加佣金 ${(buy + sell) * p['commission']:,.2f}。已考虑调仓阈值及可用现金；现金本身不是订单。")
 
