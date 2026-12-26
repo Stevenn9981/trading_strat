@@ -202,5 +202,33 @@ class EndDateTests(unittest.TestCase):
             engine.replay(conf, str(dates[2].date()), end_date=str(dates[1].date()), panel=panel)
 
 
+    def test_replay_monthly_contribution(self):
+        from paper import engine
+        dates = pd.bdate_range('2024-01-29', periods=70)
+        trend = np.linspace(10., 12., len(dates))
+        px = pd.DataFrame({'QQQ': trend, 'SGOV': 10., 'GLDM': 10.}, index=dates)
+        panel = Panel(px, px, px * 0)
+        conf = dict(strategy_key='cash_core_band', rebalance_freq='ME', initial_capital=1000.,
+                    initial_mode='cash', overrides={'fee_per_order': 0., 'slippage': 0.})
+        flat, _ = engine.replay(conf, str(dates[0].date()), panel=panel)
+        amount = 500.
+        richer = {**conf, 'monthly_contribution': amount}
+        with_flow, nav = engine.replay(richer, str(dates[0].date()), panel=panel)
+        months = dates.to_period('M')
+        flows = int((months[1:] != months[:-1]).sum())
+        s, plain = engine.summary(with_flow), engine.summary(flat)
+        self.assertEqual(s['contributions_usd'], amount * flows)
+        self.assertAlmostEqual(s['total_invested_usd'], 1000. + amount * flows)
+        self.assertAlmostEqual(s['net_profit_usd'], s['nav'] - s['total_invested_usd'])
+        self.assertIn('twr', nav.columns)
+        naive = nav['nav'].iloc[-1] / nav['nav'].iloc[0] - 1
+        self.assertGreater(naive, s['total_return'] + 0.1)  # 入金不能被算作投资收益
+        self.assertAlmostEqual(s['twr_nav'], nav['twr'].iloc[-1])
+        self.assertAlmostEqual(s['qqq_return'], plain['qqq_return'], places=5)
+        short, short_nav = engine.replay(richer, str(dates[0].date()),
+                                         end_date=str(dates[30].date()), panel=panel)
+        self.assertEqual(short['nav_history'], with_flow['nav_history'][:len(short_nav)])
+
+
 if __name__ == '__main__':
     unittest.main()

@@ -192,8 +192,11 @@ python -m http.server 8000 --directory docs
   `paper.engine.advance_to_latest()`；侧栏「更新今日行情」按钮同样会推进。
   手动入口：`python3 paper_update.py`。
 - 界面「模拟交易」页展示：总资产、累计收益、相对 QQQ 与「当前持仓不动」的超额、
-  净值曲线、当前持仓账簿、交易流水、配置重建，以及 **历史回放**（指定历史起点和截止日，
-  默认推进到最新行情日，立刻看到按策略做一段时间后的结果）。
+  净值曲线、当前持仓账簿、交易流水、配置重建，以及 **历史回放**（默认起始日 2026-01-01、
+  截止日当天，可设定每月追加金额；非交易日自动取此前最近交易日）。
+  回放起始月不追加，从次月起每月首个交易日收盘前入金，现金参与当日调仓；QQQ 持有与
+  「起始持仓不动」对照同额入金。累计收益、年化与超额基于剔除入金的时间加权净值（TWR），
+  期末资产与净盈亏包含入金；回放不写入真实模拟盘账簿。
 - 命令行回放：`python3 paper_update.py --replay-from 2024-01-02`；
   指定截止日：`python3 paper_update.py --replay-from 2024-01-02 --replay-to 2025-06-30`；
   换策略/频率重建：`python3 paper_update.py --strategy qqq_sector_alpha --freq ME --reset`。

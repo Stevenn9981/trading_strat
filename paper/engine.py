@@ -49,6 +49,18 @@ def _price(panel: Panel, ticker: str, date: pd.Timestamp) -> float:
     return float(v.iloc[-1])
 
 
+def _monthly_flow(state: Dict, date: pd.Timestamp, prev: Optional[pd.Timestamp]) -> float:
+    """起始月不追加；从次月起，每月首个交易日收盘前入金。"""
+    amount = float(state.get("monthly_contribution", 0) or 0)
+    if amount <= 0 or prev is None:
+        return 0.0
+    month = date.to_period("M")
+    if month == pd.Timestamp(state["start_date"]).to_period("M") \
+            or month == prev.to_period("M"):
+        return 0.0
+    return amount
+
+
 def create_state(conf: Dict, panel: Panel, start_date: Optional[str] = None) -> Dict:
     start = pd.Timestamp(start_date or conf.get("start_date") or panel.last_date)
     if start not in panel.dates:
@@ -57,6 +69,9 @@ def create_state(conf: Dict, panel: Panel, start_date: Optional[str] = None) -> 
             raise ValueError("起始日期早于可用行情")
         start = earlier[-1]
     capital = float(conf["initial_capital"])
+    contribution = float(conf.get("monthly_contribution", 0) or 0)
+    if not np.isfinite(contribution) or contribution < 0:
+        raise ValueError("每月追加金额必须为非负有限数值")
     shares: Dict[str, float] = {}
     cash = capital
     if conf.get("initial_mode", "current_holdings") == "current_holdings":
@@ -73,6 +88,9 @@ def create_state(conf: Dict, panel: Panel, start_date: Optional[str] = None) -> 
         "rebalance_freq": conf["rebalance_freq"],
         "initial_capital": capital,
         "initial_mode": conf.get("initial_mode", "current_holdings"),
+        "monthly_contribution": contribution,
+        "contributions": 0.0,
+        "units": capital, "qqq_units": capital, "hold_units": capital,
         "start_date": str(start.date()),
         "last_date": str(start.date()),
         "cash": float(cash),
@@ -82,7 +100,8 @@ def create_state(conf: Dict, panel: Panel, start_date: Optional[str] = None) -> 
         "overrides": dict(conf.get("overrides") or {}),
         "base_prices": base_prices,
         "nav_history": [{"date": str(start.date()), "nav": capital, "cash": cash,
-                         "qqq": capital, "hold": capital, "cost": 0.0}],
+                         "qqq": capital, "hold": capital, "cost": 0.0,
+                         "twr": capital, "qqq_twr": capital, "hold_twr": capital}],
         "trades": [],
     }
     return state
@@ -127,7 +146,7 @@ def _trade(state: Dict, prices: pd.Series, weights: pd.Series, date: pd.Timestam
 
 
 def step(state: Dict, panel: Panel, date: pd.Timestamp, sig: pd.DataFrame) -> None:
-    """按当天收盘价估值；只执行上一交易日的已确认期末信号。"""
+    """按当天收盘价估值；月首入金后只执行上一交易日的已确认期末信号。"""
     row = panel.adj_close.loc[date]
     cache: Dict[str, float] = {}
 
@@ -142,23 +161,49 @@ def step(state: Dict, panel: Panel, date: pd.Timestamp, sig: pd.DataFrame) -> No
     def pv(shares: Dict[str, float]) -> float:
         return sum(sh * px_of(t) for t, sh in shares.items() if np.isfinite(px_of(t)))
 
-    cost = 0.0
+    def unit_of(name: str) -> Optional[float]:
+        if name == "qqq":
+            px, base = px_of("QQQ"), state["base_prices"]["QQQ"]
+            return px / base if np.isfinite(px) and base > 0 else None
+        return (pv(state["initial_shares"]) + state["initial_cash"]) / state["initial_capital"]
+
     pos = panel.dates.get_loc(date)
-    if pos > 0:
-        prev = panel.dates[pos - 1]
-        if prev in sig.index:
-            params = _params(state)
-            if len(rebalance_dates(panel.dates[pos - 1:pos + 1], params["rebalance_freq"])) == 2:
-                cost = _trade(state, row, sig.loc[prev], date, prev, params)
+    prev = panel.dates[pos - 1] if pos > 0 else None
+    flow = _monthly_flow(state, date, prev)
+    if flow:
+        nav_pre = pv(state["shares"]) + state["cash"]
+        qu, hu = unit_of("qqq"), unit_of("hold")
+        if nav_pre > 0 and qu and qu > 0 and hu and hu > 0:
+            # 按入金前单位净值增加份额：收益率不受外部现金流影响，对照同额入金
+            state["units"] += flow / (nav_pre / state["units"])
+            state["qqq_units"] += flow / qu
+            state["hold_units"] += flow / hu
+            state["cash"] += flow
+            state["contributions"] += flow
+
+    cost = 0.0
+    if prev is not None and prev in sig.index:
+        params = _params(state)
+        if len(rebalance_dates(panel.dates[pos - 1:pos + 1], params["rebalance_freq"])) == 2:
+            cost = _trade(state, row, sig.loc[prev], date, prev, params)
 
     nav = pv(state["shares"]) + state["cash"]
     qqq_px = px_of("QQQ")
-    qqq_nav = (state["initial_capital"] * qqq_px / state["base_prices"]["QQQ"]
-               if np.isfinite(qqq_px) and state["base_prices"]["QQQ"] > 0 else state["nav_history"][-1]["qqq"])
-    hold_nav = pv(state["initial_shares"]) + state["initial_cash"]
+    qu, hu = unit_of("qqq"), unit_of("hold")
+    if state["contributions"] > 0 and qu and qu > 0 and hu and hu > 0:
+        qqq_nav, hold_nav = state["qqq_units"] * qu, state["hold_units"] * hu
+    else:
+        qqq_nav = (state["initial_capital"] * qqq_px / state["base_prices"]["QQQ"]
+                   if np.isfinite(qqq_px) and state["base_prices"]["QQQ"] > 0
+                   else state["nav_history"][-1]["qqq"])
+        hold_nav = pv(state["initial_shares"]) + state["initial_cash"]
+    twr = nav / state["units"] * state["initial_capital"]
+    qqq_twr = qqq_nav / state["qqq_units"] * state["initial_capital"]
+    hold_twr = hold_nav / state["hold_units"] * state["initial_capital"]
     state["nav_history"].append({
         "date": str(date.date()), "nav": round(nav, 2), "cash": round(state["cash"], 2),
         "qqq": round(qqq_nav, 2), "hold": round(hold_nav, 2), "cost": cost,
+        "twr": round(twr, 2), "qqq_twr": round(qqq_twr, 2), "hold_twr": round(hold_twr, 2),
     })
     state["last_date"] = str(date.date())
 
@@ -166,6 +211,10 @@ def step(state: Dict, panel: Panel, date: pd.Timestamp, sig: pd.DataFrame) -> No
 def advance(state: Dict, panel: Panel, end_date: Optional[str] = None,
             persist: bool = True, sig: Optional[pd.DataFrame] = None) -> Dict:
     """从 last_date 之后逐日推进到最新（或 end_date）。"""
+    state.setdefault("contributions", 0.0)
+    state.setdefault("units", float(state["initial_capital"]))
+    state.setdefault("qqq_units", float(state["initial_capital"]))
+    state.setdefault("hold_units", float(state["initial_capital"]))
     sig = sig if sig is not None else signal_weights(panel, state)
     dates = panel.dates[panel.dates > pd.Timestamp(state["last_date"])]
     if end_date:
@@ -200,7 +249,10 @@ def advance_to_latest(panel: Optional[Panel] = None,
 
 def replay(conf: Dict, start_date: str, end_date: Optional[str] = None,
            panel: Optional[Panel] = None) -> Tuple[Dict, pd.DataFrame]:
-    """历史回放：从 start_date 推进到 end_date（默认最新数据日），不写入真实模拟盘。"""
+    """历史回放：从 start_date 推进到 end_date（默认最新数据日），不写入真实模拟盘。
+
+    conf 里的 monthly_contribution 可设定每月追加金额：起始月不追加，从次月起月首入金。
+    """
     panel = panel or data_store.load_panel()
     if end_date and pd.Timestamp(end_date) < pd.Timestamp(start_date):
         raise ValueError("回放终点不能早于回放起点")
@@ -223,11 +275,14 @@ def summary(state: Dict) -> Dict:
     nav = pd.DataFrame(state["nav_history"])
     if len(nav) < 1:
         return {}
-    first, last = nav.iloc[0], nav.iloc[-1]
+    last = nav.iloc[-1]
+    series = nav["twr"] if "twr" in nav else nav["nav"]
+    qqq_series = nav["qqq_twr"] if "qqq_twr" in nav else nav["qqq"]
+    hold_series = nav["hold_twr"] if "hold_twr" in nav else nav["hold"]
     days = len(nav) - 1
-    ret = last["nav"] / first["nav"] - 1
-    qqq = last["qqq"] / first["qqq"] - 1
-    hold = last["hold"] / first["hold"] - 1
+    ret = series.iloc[-1] / series.iloc[0] - 1
+    qqq = qqq_series.iloc[-1] / qqq_series.iloc[0] - 1
+    hold = hold_series.iloc[-1] / hold_series.iloc[0] - 1
     ann = (1 + ret) ** (252 / max(days, 1)) - 1 if days >= 20 else np.nan
     trades = state["trades"]
     fixed = sum(t.get("fee_usd", 0.0) for t in trades)
@@ -246,6 +301,11 @@ def summary(state: Dict) -> Dict:
         "proportional_fee_usd": float(prop),
         "legacy_unitemized_cost_usd": max(0.0, round(total - fixed - slip - prop, 8)),
         "strategy_key": state["strategy_key"], "rebalance_freq": state["rebalance_freq"],
+        "contributions_usd": float(state.get("contributions", 0)),
+        "total_invested_usd": float(state["initial_capital"]) + float(state.get("contributions", 0)),
+        "net_profit_usd": float(last["nav"]) - float(state["initial_capital"])
+                          - float(state.get("contributions", 0)),
+        "twr_nav": float(series.iloc[-1]),
     }
 
 
