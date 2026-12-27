@@ -1,7 +1,7 @@
 # 美股 ETF 选股策略平台
 
 面向「稳中求进」型账户的纯 ETF 选股与回测平台：每日拉取行情、维护 49 只
-美股 ETF 股票池（含账户当前持仓标的）、运行 4 套策略，并在 Streamlit
+美股 ETF 股票池（含账户当前持仓标的）、运行 3 套策略，并在 Streamlit
 界面展示净值曲线、绩效指标、当期选股清单、当前持仓调仓差额与调仓记录。
 
 ## 快速开始
@@ -27,7 +27,7 @@ streamlit run app.py --server.port 8501
 **三条互不相干的线**：侧栏＝回测口径；`current_holdings.json`＝真实账户持仓占比（只用于调仓差额试算）；
 模拟盘/回放＝各自独立的账户参数。策略信号只产出目标权重（比例），账户规模只在折算金额与计算每笔 $2 固定费时起作用；
 侧栏「账户规模 / 初始本金」是回测与当期选股金额试算的**唯一**本金入口，改它会同时改变两者。
-「策略详解」页内按进攻/控波/稳健/低回撤分 4 个子页签，给出完整规则、默认参数表和照此复现的步骤。
+「策略详解」页内按进攻/控波/增强分 3 个子页签，给出完整规则、默认参数表和照此复现的步骤。
 侧栏「数据状态」与「回测·当期选股」页显示**下次调仓（预计）**：按侧栏频率复用 `rebalance_dates` 规则，
 并用近似美股假日日历推算未来的信号日与 T+1 成交日；遇特殊休市以实际行情为准，周期未结束前目标只是预览。
 界面默认 Light 主题（`.streamlit/config.toml` 中 `[theme] base = "light"`），也可在应用菜单临时切换。
@@ -53,7 +53,7 @@ streamlit run app.py --server.port 8501
 | `data/universe.py` | 纯 ETF 股票池加载 |
 | `data/fetcher.py` | StockAnalysis 主源 / Yahoo chart 备用源、节流重试、每日增量更新 |
 | `data/store.py` | 单标的 parquet 缓存 → 对齐的价格面板 |
-| `strategies/` | 4 套 ETF 策略 + 指标/权重/缓冲/择时工具 |
+| `strategies/` | 3 套 ETF 策略 + 指标/权重/缓冲/择时工具 |
 | `backtest/` | 无未来函数的回测引擎与绩效指标 |
 | `runner.py` | 策略 + 回测统一执行入口 |
 | `app.py` | Streamlit 交互界面 |
@@ -70,7 +70,7 @@ streamlit run app.py --server.port 8501
 - 每只 ETF 一个 `data_cache/prices/<TICKER>.parquet`，更新时合并新数据并保留已有更早历史；
   面板缓存在 `data_cache/panel_*.parquet`。
 - 已配置每日自动任务（周二至周六 06:00 北京时间，对应美股周一至周五收盘后），执行
-  `daily_update.py --refresh-universe`，并把 4 套策略 × 双周/月度 × 无入金/每月入金 $1,000 的结果写入 `reports/latest.json`。
+  `daily_update.py --refresh-universe`，并把 3 套策略 × 双周/月度 × 无入金/每月入金 $1,000 的结果写入 `reports/latest.json`。
   侧栏按钮更新行情与模拟盘，不重写日报。
 - **时间口径**：`last_update.json` 与 `latest.json` 的时间戳统一写为带时区的 UTC ISO 8601（`timefmt.utc_now_iso`）；
   侧栏「上次更新」「最近报告」、静态日报与更新日志统一按北京时间（UTC+8）展示（`timefmt.beijing`）。
@@ -112,7 +112,7 @@ git push -u origin main
 ### 每天发生了什么
 
 - `.github/workflows/daily-update.yml` 的 `cron: '0 22 * * 1-5'` 是 UTC 周一至周五 22:00，即北京时间周二至周六 06:00（美股收盘后），与本地任务口径一致。GitHub 定时任务在高峰时段可能延迟数十分钟，不保证准点；也支持 `workflow_dispatch` 手动触发。
-- 流程：安装 `pandas / numpy / requests / pyarrow` → `python daily_update.py`（重拉 49 只 ETF 近 5 年日线 → 构建面板 → 4 策略 × 双周/月度 × 无入金/月入金 $1,000 回测 → 推进模拟盘 → 写 `reports/latest.json`）→ `python build_site.py` → 提交 `data_cache/panel_*.parquet`、`docs/index.html`、`reports/latest.json`、`data_cache/last_update.json`、`paper/state.json`、`paper/nav.csv`（以及可能存在的 `paper/trades.csv`）。无文件变化时跳过提交。
+- 流程：安装 `pandas / numpy / requests / pyarrow` → `python daily_update.py`（重拉 49 只 ETF 近 5 年日线 → 构建面板 → 3 策略 × 双周/月度 × 无入金/月入金 $1,000 回测 → 推进模拟盘 → 写 `reports/latest.json`）→ `python build_site.py` → 提交 `data_cache/panel_*.parquet`、`docs/index.html`、`reports/latest.json`、`data_cache/last_update.json`、`paper/state.json`、`paper/nav.csv`（以及可能存在的 `paper/trades.csv`）。无文件变化时跳过提交。
 - push 到 `main` 后 Streamlit Cloud 会自动重新部署/重载（通常几分钟内）；`GITHUB_TOKEN` 发起的 push 不会再次触发 Actions workflow，因此不会循环。
 - **云端是只读数据**：侧栏「更新今日行情」与「模拟交易 → 保存并重建模拟盘」只写当前容器，重启后丢失，界面会给出提示；持久化只靠 Actions。云端没有单标的缓存时，`store.status()` 按面板列数报告标的数。
 - 启用云端更新后，建议停掉本地 6 点 cron 和 IDE 自动任务，避免两边重复抓取与推进模拟盘。
@@ -130,7 +130,7 @@ python build_site.py                       # 从 reports/latest.json 重新生�
 python -m http.server 8000 --directory docs
 ```
 
-## 保留的四种策略
+## 保留的三种策略
 
 本地复权行情，2022-12-27 至 2026-12-24；初始资金 $31,745，每笔 $2、单边滑点 0.10%。下表的收益与回撤均已扣费，费用列为整个四年的固定手续费，不含滑点。双周与月度是同一策略的两种检查频率。
 
@@ -139,8 +139,9 @@ python -m http.server 8000 --directory docs
 | 进攻 `qqq_sector_alpha`：60% QQQ + 40% 科技动量卫星 | 32.08% / -20.76% | 236 / $472 | 31.94% / -21.46% | 114 / $228 |
 | 控波 `vol_target_alpha`：状态自适应混合 + 日历暴露，8.5% 目标波动；防御仓含黄金，10 个百分点阈值 | 20.16% / -8.86% | 294 / $588 | 24.71% / -8.17% | 179 / $358 |
 | 增强 `momentum_growth`：跨资产动量 + 30% QQQ 底仓，9% 目标波动；黄金防御仓 35%，15 个百分点阈值 | 20.01% / -14.06% | 228 / $456 | 22.90% / -13.41% | 129 / $258 |
-| 低回撤 `xs_momentum_core`：跨资产动量 + 40% QQQ 底仓，5% 目标波动；10 个百分点阈值 | 13.92% / -7.67% | 228 / $456 | 15.33% / -7.39% | 129 / $258 |
-| QQQ 买入持有（基准，非第五种策略） | 27.51% / -22.77% | 1 / $2 | 27.51% / -22.77% | 1 / $2 |
+| QQQ 买入持有（基准，非第四种策略） | 27.51% / -22.77% | 1 / $2 | 27.51% / -22.77% | 1 / $2 |
+
+**只保留三种策略**：2026-12 删除 `xs_momentum_core`（低回撤）。它与「增强」属同一跨资产动量家族，只是把目标波动压到 5%；按本次「主要看近些年年化」的口径，默认窗口 15.33% / -7.39%（双周 13.92% / -7.67%）为四者最低，且与增强策略重复。代价是失去了回撤最浅（Sharpe/Calmar 最高）的选项，实现已归档到本地 `research/`，网站不再注册。
 
 **为什么换掉风险平价？** 原固定比例组合在同一逐笔费模型下，月度为 7.43% / -3.95%，230 笔、固定费 $460。即使也给予它 2 个百分点阈值，仍为 7.49% / -3.96%、169 笔。替换后的组合只需 27 笔；以 2025-01-01 为界，各自从现金重启，前后段月度年化分别为 9.87%、7.03%，原风险平价为 8.00%、6.70%。优势不只来自省佣金，主要风险也不同：短债收益随利率变化，小比例黄金和股票仍会下跌。同期仅持有 SGOV 的年化为 4.56%。这段是早期历史对照，当前策略已再次替换，见下一节。
 
@@ -164,7 +165,6 @@ python -m http.server 8000 --directory docs
 | 口径 / 策略 | 年化 | 最大回撤 | Sharpe | Calmar | 笔数 |
 | --- | ---: | ---: | ---: | ---: | ---: |
 | 默认窗口 · 旧「稳健」`momentum_guard`（ME） | 13.87% | -9.48% | 1.63 | 1.46 | 129 |
-| 默认窗口 · 低回撤 `xs_momentum_core`（ME） | 15.33% | -7.39% | 1.92 | 2.07 | 129 |
 | 默认窗口 · **新 `momentum_growth`（ME）** | **22.90%** | **-13.41%** | 1.67 | 1.71 | 129 |
 | 默认窗口 · 新 `momentum_growth`（2W） | 20.01% | -14.06% | 1.52 | 1.42 | 228 |
 | 2019 年起 · 新 `momentum_growth`（长历史 ME） | 18.08% | -13.39% | 1.45 | 1.35 | 257 |
@@ -218,7 +218,6 @@ python -m http.server 8000 --directory docs
 | 进攻 | $181,610 / 31.98% / -21.45% | $178,718 / 32.14% / -20.66% |
 | 控波 | $155,112 / 24.67% / -8.16% | $134,621 / 20.21% / -8.85% |
 | 增强 `momentum_growth` | $150,612 / 22.50% / -13.38% | $138,381 / 20.29% / -13.55% |
-| 低回撤 `xs_momentum_core` | $114,286 / 13.12% / -9.10% | $115,935 / 13.82% / -7.78% |
 | QQQ 同期定投基准 | $154,211 / 27.46% / -22.77% | 同左 |
 
 使用 `python daily_update.py --report-only` 可基于缓存重算 `reports/latest.json`，不会刷新行情或推进模拟盘。原报表在 `strategies`；追加版在 `monthly_contribution_strategies`。

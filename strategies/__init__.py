@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Dict, List
 
-from . import momentum_growth, qqq_sector_alpha, vol_target_alpha, xs_momentum_core
+from . import momentum_growth, qqq_sector_alpha, vol_target_alpha
 from .base import Context, SignalResult, StrategySpec, rebalance_dates
 
 SPECS: Dict[str, StrategySpec] = {
@@ -39,18 +39,6 @@ SPECS: Dict[str, StrategySpec] = {
                   "目标波动与黄金防御仓都只是仓位缩放依据，不是亏损上限；"
                   "动量转折、波动跳升和黄金/短债同时走弱都会带来损失。",
         defaults=momentum_growth.DEFAULTS, func=momentum_growth.generate,
-    ),
-    xs_momentum_core.KEY: StrategySpec(
-        key=xs_momentum_core.KEY,
-        name="跨资产动量 + QQQ 底仓", badge="低回撤", risk="中低",
-        summary="每月末在 25 只跨资产 ETF 中按 12 个月减最近 2 个月动量选出最强 1 只"
-                "（需动量为正且站上 100 日均线），风险仓 = 40% QQQ 底仓 + 60% 动量标的；"
-                "按风险仓自身 126 日波动缩放到 5% 目标波动，余款 80% SGOV + 20% GLDM，"
-                "10 个百分点调仓阈值，月度检查。",
-        rationale="在 2005 年以来的 22 年长历史（含 2008、2015–16、2022）上最大回撤 -8.7%、"
-                  "年化 8.3%，滚动前推样本外回撤 -7.6%；费用加倍与起点后移后回撤仍低于 10%。"
-                  "收益低于近 5 年的控波策略，换来的是在更长历史上不破 10% 回撤。",
-        defaults=xs_momentum_core.DEFAULTS, func=xs_momentum_core.generate,
     ),
 }
 
