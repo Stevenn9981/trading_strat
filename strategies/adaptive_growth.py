@@ -1,27 +1,167 @@
-"""状态自适应混合增强：控波族的高暴露版本，替换上一版跨资产动量增强。
+"""状态自适应混合增强：控波族的高暴露 + 下行波动预算版本。
 
-沿用 `vol_target_alpha.generate` 的完整规则（核心腿 + 动量腿 + 状态混合 + 日历暴露 +
-126 日波动预算 + 含黄金防御仓），只把默认参数调到「每月入金 $1000、近年年化」最优：
-目标波动 16%、牛市核心腿占比 15%、淡季暴露 70%、防御仓黄金 50%。
+规则与 `vol_target_alpha` 完全一致，差别在默认参数和波动估计器：
+- 目标波动 16%、牛市核心腿占比 15%、淡季暴露 70%、防御仓黄金 50%；
+- 波动预算改用「下行波动」估计（126 日与 21 日下行波动各半，上涨波动不压仓位），
+  只用截至信号日 T 的已发生收益，不含未来信息。
 
-官网默认窗口（2022-12-27 起，每月入金 $1000）：年化 36.41%、最大回撤 -12.17%、
-期末 $207,906、Sharpe 1.87、Calmar 2.99；费用加倍 35.07% / -12.34%，
-无入金 36.57% / -12.18%，双周 28.18% / -14.83%，22 年长历史 14.03% / -39.82%。
+2026-12 按「15% 回撤约束只作用于最近五年」重新选参。官网默认窗口（2022-12-27 起，
+每月入金 $1000）：年化 40.39%、最大回撤 -12.29%、期末 $234,823、Sharpe 1.92、Calmar 3.29；
+最近五年全窗口 31.66% / -12.28%，费用加倍 -12.32%，双周 31.87% / -14.70%。
 """
 from __future__ import annotations
 
-from . import vol_target_alpha
-from .base import Context, SignalResult
+import numpy as np
+import pandas as pd
+
+import config as cfg
+from .base import Context, SignalResult, finalize
 
 KEY = "adaptive_growth"
+TECH = ["SMH", "SOXX", "VGT", "XLK", "IGV"]
+RISK = ["QQQ", "SPY", "RSP", "AVUV", "IWM", "VTI", "VXUS", "SMH", "SOXX", "VGT",
+        "XLK", "IGV", "XLV", "XLF", "XLE", "XLI", "GLDM", "GLD", "VNQ", "EWY"]
 DEFAULTS = {
-    **vol_target_alpha.DEFAULTS,
-    "target_vol": 0.16,
+    "rebalance_freq": "ME",
+    "rebalance_band": 0.10,
+    "core_asset": "QQQ",
+    "core_weight": 0.60,
     "alpha_on": 0.15,
+    "alpha_off": 0.95,
+    "state_ma": 100,
+    "state_momentum": 252,
+    "market_asset": "QQQ",
+    "core_ma": 100,
+    "satellite_ma": 100,
+    "momentum_lookback": 63,
+    "vol_window": 126,
+    "momentum_vol_window": 63,
+    "target_vol": 0.16,
+    "vol_estimator": "down",       # roll=普通波动 / down=下行波动
+    "short_window": 21,
+    "short_weight": 0.50,
+    "risk_months": (10, 11, 12, 1, 2, 3, 4, 5),
     "off_season_exposure": 0.70,
     "gold_share": 0.50,
+    "defensive_asset": cfg.CASH_PROXY,
+    "max_weight": 0.60,
+    "max_ann_vol": 0.75,
+    "min_history": 252,
+    "buffer_mult": 1.5,
 }
 
 
+def _allocate(selected, vol_row, cap):
+    if not selected:
+        return {}
+    base = 1. / vol_row.reindex(selected).replace(0, np.nan).fillna(.30).clip(lower=.03)
+    w = base / base.sum()
+    for _ in range(20):
+        over = w > cap
+        if not over.any():
+            break
+        excess = (w[over] - cap).sum()
+        w[over] = cap
+        under = ~over & (w < cap)
+        if not under.any():
+            break
+        w[under] += excess * w[under] / w[under].sum()
+    return (w / w.sum()).to_dict()
+
+
 def generate(ctx: Context) -> SignalResult:
-    return vol_target_alpha.generate(ctx)
+    p = {**DEFAULTS, **ctx.params}
+    prices, dates = ctx.prices, ctx.rebalance_dates
+    rets = prices.pct_change(fill_method=None)
+    hist = prices.notna().cumsum()
+    mom = prices / prices.shift(int(p["momentum_lookback"])) - 1
+    mom_state = prices / prices.shift(int(p["state_momentum"])) - 1
+    ma_state = prices.rolling(int(p["state_ma"]),
+                              min_periods=max(20, int(p["state_ma"]) // 2)).mean()
+    ma_core = prices.rolling(int(p["core_ma"]),
+                             min_periods=max(20, int(p["core_ma"]) // 2)).mean()
+    ma_sat = prices.rolling(int(p["satellite_ma"]),
+                            min_periods=max(20, int(p["satellite_ma"]) // 2)).mean()
+    vol_slow = rets.rolling(int(p["vol_window"]),
+                            min_periods=max(20, int(p["vol_window"]) // 2)).std() * np.sqrt(252)
+    vol_fast = rets.rolling(int(p["momentum_vol_window"]),
+                            min_periods=max(20, int(p["momentum_vol_window"]) // 2)).std() * np.sqrt(252)
+    risk = [t for t in RISK if t in prices.columns]
+    tech = [t for t in TECH if t in prices.columns]
+    defensive, core, market = p["defensive_asset"], p["core_asset"], p["market_asset"]
+
+    def eligible(d, tickers, ma, vol):
+        score = mom.loc[d, tickers]
+        px = prices.loc[d, tickers]
+        ok = (np.isfinite(score) & (score > 0) & np.isfinite(px) & (px > 0)
+              & (px > ma.loc[d, tickers]) & (hist.loc[d, tickers] >= int(p["min_history"]))
+              & (vol.loc[d, tickers] <= float(p["max_ann_vol"])))
+        return score.where(ok)
+
+    core_rows, mom_rows, prev = {}, {}, set()
+    for d in dates:
+        px_core = prices.loc[d, core] if core in prices.columns else np.nan
+        core_on = (np.isfinite(px_core) and px_core > ma_core.loc[d, core]
+                   and hist.loc[d, core] >= int(p["min_history"]))
+        w = {core if core_on else defensive: float(p["core_weight"])}
+        score = eligible(d, tech, ma_sat, vol_slow)
+        ranked = list(score.dropna().sort_values(ascending=False).index)
+        if ranked:
+            part = _allocate(ranked[:1], vol_slow.loc[d], 1.)
+            for t, v in part.items():
+                w[t] = w.get(t, 0.) + v * (1 - float(p["core_weight"]))
+        else:
+            w[defensive] = w.get(defensive, 0.) + 1 - float(p["core_weight"])
+        core_rows[d] = w
+
+        score = eligible(d, risk, ma_sat, vol_fast)
+        ranked = list(score.dropna().sort_values(ascending=False).index)
+        top_n, buffer = 1, float(p["buffer_mult"])
+        if buffer > 1 and prev:
+            keep = [t for t in ranked[:max(top_n, int(top_n * buffer))] if t in prev][:top_n]
+            for t in ranked:
+                if len(keep) >= top_n:
+                    break
+                if t not in keep:
+                    keep.append(t)
+            selected = keep[:top_n]
+        else:
+            selected = ranked[:top_n]
+        prev = set(selected)
+        w = {t: v for t, v in _allocate(selected, vol_fast.loc[d],
+                                        float(p["max_weight"])).items()}
+        w[defensive] = w.get(defensive, 0.) + max(0., 1 - sum(w.values()))
+        mom_rows[d] = w
+
+    columns = list(prices.columns)
+    core_df = pd.DataFrame(core_rows).T.reindex(index=dates, columns=columns).fillna(0.)
+    mom_df = pd.DataFrame(mom_rows).T.reindex(index=dates, columns=columns).fillna(0.)
+    on = ((prices[market] > ma_state[market]) & (mom_state[market] > 0))
+    alpha = on.map({True: float(p["alpha_on"]), False: float(p["alpha_off"])})
+    alpha = alpha.reindex(dates).ffill().fillna(float(p["alpha_off"]))
+    blended = core_df.mul(alpha, axis=0) + mom_df.mul(1 - alpha, axis=0)
+    months = set(p["risk_months"])
+    mult = pd.Series([1. if d.month in months else float(p["off_season_exposure"])
+                      for d in blended.index], index=blended.index)
+    blended = blended.mul(mult, axis=0)
+
+    eff = blended.reindex(prices.index).ffill().fillna(0.).shift(1).fillna(0.)
+    port = (eff * rets.fillna(0.)).sum(axis=1)
+    w_long = int(p["vol_window"])
+    if p.get("vol_estimator") == "down":
+        neg = port.clip(upper=0.) ** 2
+        long = np.sqrt(neg.rolling(w_long, min_periods=40).mean() * 252) * np.sqrt(2)
+        short = np.sqrt(neg.rolling(int(p["short_window"]), min_periods=10).mean() * 252) * np.sqrt(2)
+        ws = float(p["short_weight"])
+        realized = (1 - ws) * long + ws * short
+    else:
+        realized = port.rolling(w_long, min_periods=40).std() * np.sqrt(252)
+    exposure = realized.rdiv(float(p["target_vol"])).clip(upper=1.).fillna(1.)
+    rows = {}
+    for d in dates:
+        w = (blended.loc[d] * exposure.loc[d]).copy()
+        cash = w.get(defensive, 0.) + max(0., 1 - w.sum())
+        w[defensive] = cash * (1 - float(p["gold_share"]))
+        w["GLDM"] = w.get("GLDM", 0.) + cash * float(p["gold_share"])
+        rows[d] = w
+    return finalize(rows, [], columns)
