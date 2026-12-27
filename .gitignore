@@ -11,3 +11,6 @@ data_cache/prices/
 
 # 运行日志不入版本库
 reports/*.log
+
+# 研究中间产物（体积大，可重新生成）
+reports/*_returns.parquet

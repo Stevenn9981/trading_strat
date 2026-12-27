@@ -671,6 +671,7 @@ PARAM_LABELS = {
     "target_vol": "目标年化波动", "risk_months": "满额暴露的月份",
     "off_season_exposure": "淡季（6–9 月）暴露倍数", "gold_share": "防御仓中 GLDM 的比例",
     "fee_per_order": "每笔固定手续费 (USD)", "slippage": "单边滑点（小数）",
+    "basket": "动量候选篮子", "gold_asset": "防御仓中的黄金标的",
 }
 
 STRATEGY_GUIDES = {
@@ -715,6 +716,20 @@ STRATEGY_GUIDES = {
         ],
         "params": ["rebalance_freq", "rebalance_band", "fee_per_order", "slippage"],
         "notes": "收益主要来自短债（复权价含分红再投），少量黄金与纳指；少交易是为了省每笔 $2 固定费。短债收益受利率变化影响，黄金与科技股均可能下跌。",
+    },
+    "xs_momentum_core": {
+        "intro": "40% QQQ 底仓 + 60% 跨资产动量最强 1 只，按风险仓自身波动缩放到 5% 目标波动，余款 80% SGOV + 20% GLDM。",
+        "steps": [
+            "**动量打分**：候选 25 只（QQQ/SPY/IWM/RSP/VTI/VXUS/EFA/EEM/EWY/SMH/SOXX/VGT/XLK/IGV/XLV/XLF/XLE/XLI/VNQ/GLD/IEF/TLT/TIP/HYG/LQD）。信号日 T 的动量 = `P[T−42] / P[T−42−189] − 1`（约 12 个月、跳过最近 2 个月），同时要求 `动量 > 0` 且 `P[T] > 100 日均线`。",
+            "**选股**：合格者按动量降序取第 1 名；一只都不合格时，60% 的动量部分留作现金（由防御仓规则分配）。",
+            "**风险仓**：40% 给 QQQ 底仓，60% 给选中的动量标的；若选中的就是 QQQ，两部分合并为 100% QQQ。",
+            "**波动预算**：把风险仓（不含 SGOV/SHV/SHY 等现金类）按权重归一化，用前一日权重 × 当日收益算组合收益，取 126 日滚动标准差 × √252 得已实现波动；`暴露 = min(1, 0.05 / 已实现波动)`，风险仓各权重乘该暴露。现金期不改变归一化后的风险结构，避免波动估计塌缩。",
+            "**防御仓**：剩余现金按 80% SGOV + 20% GLDM 分配；最后成交引擎按 10 个百分点阈值决定是否真的调仓。",
+        ],
+        "params": ["rebalance_freq", "rebalance_band", "core_asset", "core_weight", "momentum_lookback",
+                   "momentum_skip", "ma_window", "basket", "top_n", "vol_lookback", "vol_window",
+                   "target_vol", "gold_share", "defensive_asset", "gold_asset"],
+        "notes": "在 2004 年以来的长历史（2005 年起回测）上选出：22 年最大回撤 -8.7%、年化 8.3%，每个自然年回撤都不超过 8.7%；滚动前推样本外（2012–2026）年化 8.2%、回撤 -7.6%。动量回看改短（126 日）或均线改长（150/200 日）会让 22 年回撤超过 10%，不要随意改这两项。目标波动是仓位缩放依据，不是亏损上限。",
     },
 }
 

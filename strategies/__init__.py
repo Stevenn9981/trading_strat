@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Dict, List
 
-from . import cash_core_band, qqq_sector_alpha, vol_target_alpha
+from . import cash_core_band, qqq_sector_alpha, vol_target_alpha, xs_momentum_core
 from .base import Context, SignalResult, StrategySpec, rebalance_dates
 
 SPECS: Dict[str, StrategySpec] = {
@@ -32,6 +32,18 @@ SPECS: Dict[str, StrategySpec] = {
         summary="80% SGOV、10% GLDM、10% QQQ；仅在调仓检查日持仓名单变化或任一权重偏差达到 2 个百分点时再平衡。",
         rationale="以短期美债为主，少交易以控制固定费用。短债收益受利率影响，黄金与科技股均可能下跌。",
         defaults=cash_core_band.DEFAULTS, func=cash_core_band.generate,
+    ),
+    xs_momentum_core.KEY: StrategySpec(
+        key=xs_momentum_core.KEY,
+        name="跨资产动量 + QQQ 底仓", badge="低回撤", risk="中低",
+        summary="每月末在 25 只跨资产 ETF 中按 12 个月减最近 2 个月动量选出最强 1 只"
+                "（需动量为正且站上 100 日均线），风险仓 = 40% QQQ 底仓 + 60% 动量标的；"
+                "按风险仓自身 126 日波动缩放到 5% 目标波动，余款 80% SGOV + 20% GLDM，"
+                "10 个百分点调仓阈值，月度检查。",
+        rationale="在 2005 年以来的 22 年长历史（含 2008、2015–16、2022）上最大回撤 -8.7%、"
+                  "年化 8.3%，滚动前推样本外回撤 -7.6%；费用加倍与起点后移后回撤仍低于 10%。"
+                  "收益低于近 5 年的控波策略，换来的是在更长历史上不破 10% 回撤。",
+        defaults=xs_momentum_core.DEFAULTS, func=xs_momentum_core.generate,
     ),
 }
 
