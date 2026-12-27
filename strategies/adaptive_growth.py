@@ -40,8 +40,9 @@ DEFAULTS = {
     "target_vol": 0.16,
     "vol_estimator": "down",       # roll=普通波动 / down=下行波动
     "short_window": 21,
-    "short_weight": 0.50,
+    "short_weight": 0.75,
     "smooth": 0,
+    "target_hold": 0.06,     # 目标迟滞：目标权重变化不足此值时沿用上一期目标
     "risk_months": (10, 11, 12, 1, 2, 3, 4, 5),
     "off_season_exposure": 0.70,
     "gold_share": 0.60,
@@ -168,4 +169,14 @@ def generate(ctx: Context) -> SignalResult:
         w[defensive] = cash * (1 - float(p["gold_share"]))
         w["GLDM"] = w.get("GLDM", 0.) + cash * float(p["gold_share"])
         rows[d] = w
+    hold = float(p.get("target_hold", 0))
+    if hold > 0:
+        out = pd.DataFrame(rows).T.reindex(index=dates, columns=columns).fillna(0.)
+        held, prev = {}, None
+        for d, row in out.iterrows():
+            if prev is not None and (row - prev).abs().max() < hold:
+                row = prev.copy()
+            held[d] = row
+            prev = row
+        return finalize(held, [], columns)
     return finalize(rows, [], columns)
