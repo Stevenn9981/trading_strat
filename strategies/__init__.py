@@ -29,8 +29,10 @@ SPECS: Dict[str, StrategySpec] = {
     cash_core_band.KEY: StrategySpec(
         key=cash_core_band.KEY,
         name="短债核心 + 黄金与纳指", badge="防守", risk="低",
-        summary="80% SGOV、10% GLDM、10% QQQ；仅在调仓检查日持仓名单变化或任一权重偏差达到 2 个百分点时再平衡。",
-        rationale="以短期美债为主，少交易以控制固定费用。短债收益受利率影响，黄金与科技股均可能下跌。",
+        summary="81% SGOV、9% GLDM、10% QQQ；仅在调仓检查日持仓名单变化或任一权重偏差达到 4.5 个百分点时再平衡。",
+        rationale="以短期美债为主，少交易以控制固定费用。2005 年以来 22 年长历史上年化 4.73%、"
+                  "最大回撤 -4.55%（原 80/10/10、2pp 为 4.65% / -5.24%），交易笔数由 102 降至 36。"
+                  "短债收益受利率影响，黄金与科技股均可能下跌。",
         defaults=cash_core_band.DEFAULTS, func=cash_core_band.generate,
     ),
     xs_momentum_core.KEY: StrategySpec(
