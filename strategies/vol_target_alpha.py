@@ -2,8 +2,9 @@
 
 结构（只用截至信号日 T 的行情，T+1 收盘成交）：
 1. 核心腿：QQQ 60% + 科技动量卫星 40%，QQQ 跌破 100 日均线时核心转 SGOV。
-2. 动量腿：在风险资产中选 63 日动量最强 1 只，要求价在 100 日均线上、
-   动量为正、历史满 252 日且年化波动不超 75%；留任缓冲降低换手。
+2. 动量腿：在 19 只风险资产（含 EWJ，移出 GLD/GLDM；黄金改由防御仓承接）中
+   选 63 日动量最强 1 只，要求价在 100 日均线上、动量为正、历史满 252 日
+   且年化波动不超 75%；留任缓冲降低换手。
 3. 状态混合：QQQ 在 100 日均线上且 252 日动量为正时核心腿占 25%（牛市偏动量），
    否则占 95%（熊市偏核心）。
 4. 日历：10 月至次年 5 月满额暴露，6–9 月只保留 60% 暴露。
@@ -24,7 +25,7 @@ from .base import Context, SignalResult, finalize
 KEY = "vol_target_alpha"
 TECH = ["SMH", "SOXX", "VGT", "XLK", "IGV"]
 RISK = ["QQQ", "SPY", "RSP", "AVUV", "IWM", "VTI", "VXUS", "SMH", "SOXX", "VGT",
-        "XLK", "IGV", "XLV", "XLF", "XLE", "XLI", "GLDM", "GLD", "VNQ", "EWY"]
+        "XLK", "IGV", "XLV", "XLF", "XLE", "XLI", "VNQ", "EWY", "EWJ"]
 DEFAULTS = {
     "rebalance_freq": "ME",
     "rebalance_band": 0.10,
