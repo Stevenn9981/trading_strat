@@ -86,6 +86,7 @@ ETF_POOL: dict[str, tuple[str, str]] = {
     "EFA": ("iShares MSCI EAFE", "international"),
     "EEM": ("iShares MSCI Emerging Markets", "international"),
     "EWY": ("iShares MSCI South Korea [持仓]", "country"),
+    "EWJ": ("iShares MSCI Japan", "country"),
 }
 
 # 防御资产：大盘转弱时的资金停泊处，不参与动量排名

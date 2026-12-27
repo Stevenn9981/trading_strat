@@ -1,13 +1,14 @@
 """状态自适应混合增强：控波族的高暴露 + 下行波动预算版本。
 
-规则与 `vol_target_alpha` 完全一致，差别在默认参数和波动估计器：
-- 目标波动 16%、牛市核心腿占比 15%、淡季暴露 70%、防御仓黄金 50%；
+规则与 `vol_target_alpha` 一致，差别在默认参数、波动估计器和动量篮子：
+- 目标波动 16%、牛市核心腿占比 10%、淡季暴露 70%、防御仓黄金 50%；
 - 波动预算改用「下行波动」估计（126 日与 21 日下行波动各半，上涨波动不压仓位），
-  只用截至信号日 T 的已发生收益，不含未来信息。
+  只用截至信号日 T 的已发生收益，不含未来信息；
+- 动量篮子 19 只：移出 GLD/GLDM，加入新入池的 EWJ（日本）。
 
-2026-12 按「15% 回撤约束只作用于最近五年」重新选参。官网默认窗口（2022-12-27 起，
-每月入金 $1000）：年化 40.39%、最大回撤 -12.29%、期末 $234,823、Sharpe 1.92、Calmar 3.29；
-最近五年全窗口 31.66% / -12.28%，费用加倍 -12.32%，双周 31.87% / -14.70%。
+2026-12 加入 EWJ 入池后重新探索的结果。官网默认窗口（2022-12-27 起，每月入金 $1000）：
+年化 48.35%、最大回撤 -13.03%、期末 $284,368、Sharpe 2.22、Calmar 3.71；
+最近五年全窗口 37.59% / -13.04%，费用加倍 -13.14%，双周 39.84% / -14.95%。
 """
 from __future__ import annotations
 
@@ -20,13 +21,13 @@ from .base import Context, SignalResult, finalize
 KEY = "adaptive_growth"
 TECH = ["SMH", "SOXX", "VGT", "XLK", "IGV"]
 RISK = ["QQQ", "SPY", "RSP", "AVUV", "IWM", "VTI", "VXUS", "SMH", "SOXX", "VGT",
-        "XLK", "IGV", "XLV", "XLF", "XLE", "XLI", "GLDM", "GLD", "VNQ", "EWY"]
+        "XLK", "IGV", "XLV", "XLF", "XLE", "XLI", "VNQ", "EWY", "EWJ"]
 DEFAULTS = {
     "rebalance_freq": "ME",
     "rebalance_band": 0.10,
     "core_asset": "QQQ",
     "core_weight": 0.60,
-    "alpha_on": 0.15,
+    "alpha_on": 0.10,
     "alpha_off": 0.95,
     "state_ma": 100,
     "state_momentum": 252,
