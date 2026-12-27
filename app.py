@@ -117,6 +117,62 @@ def rebalance_schedule(freq: str) -> dict:
             "signal": signal_date, "execution": after[0] if len(after) else None}
 
 
+def format_show(df, ren):
+    """目标持仓表的统一显示格式（金额、股数、动量等列）。"""
+    show = df.rename(columns=ren)
+    for c in ["目标权重", "6M动量", "12M动量", "短动量", "长动量", "年化波动", "偏离MA20"]:
+        if c in show: show[c] = show[c].map(lambda v: fmt_pct(v) if pd.notna(v) else "-")
+    for c in ["目标金额", "最新价", "信号日收盘价"]:
+        if c in show: show[c] = show[c].map(lambda v: f"${v:,.2f}" if pd.notna(v) else "-")
+    if "参考股数" in show: show["参考股数"] = show["参考股数"].map(lambda v: f"{v:.2f}" if pd.notna(v) else "-")
+    if "综合评分" in show: show["综合评分"] = show["综合评分"].map(lambda v: f"{v:.3f}" if pd.notna(v) else "-")
+    if "RSI" in show: show["RSI"] = show["RSI"].map(lambda v: f"{v:.1f}" if pd.notna(v) else "-")
+    return show
+
+
+def signal_holdings(signal, panel, capital, when):
+    """指定信号日的目标权重，按该日未复权收盘价与侧栏账户规模折算（非成交持仓）。"""
+    w = signal.weights.loc[when]
+    w = w[w > 1e-6].sort_values(ascending=False)
+    out = w.rename_axis("ticker").to_frame("weight")
+    out["amount"] = w * float(capital)
+    price = panel.close.reindex(index=[when], columns=w.index).iloc[0]
+    out["price"] = price
+    out["shares"] = (out["amount"] / out["price"].where(out["price"] > 0)).round(2)
+    out = out.reset_index()
+    names = cached_universe().set_index("ticker")["company"].to_dict()
+    types = cached_universe().set_index("ticker")["asset_type"].to_dict()
+    out.insert(1, "名称", out["ticker"].map(names))
+    out.insert(2, "类型", out["ticker"].map(types).map({"stock": "纳指100成分", "etf": "ETF"}))
+    out.loc[out["ticker"].isin(cfg.DEFENSIVE_ASSETS), "类型"] = "ETF/防御资产"
+    return out
+
+
+def signal_history(signal, trades, panel):
+    """全部调仓信号日的选股摘要：主要风险标的、风险/防御/现金占比、下一交易日实际成交笔数。"""
+    counts = {}
+    if not trades.empty:
+        counts = {pd.Timestamp(k).normalize(): int(v)
+                  for k, v in trades.groupby("date").size().to_dict().items()}
+    dates = pd.DatetimeIndex(panel.dates)
+    rows = []
+    for d, w in signal.weights.iterrows():
+        w = w[w > 1e-6]
+        risk = w[~w.index.isin(cfg.DEFENSIVE_ASSETS)].sort_values(ascending=False)
+        defense = w[w.index.isin(cfg.DEFENSIVE_ASSETS)]
+        pos = dates.searchsorted(pd.Timestamp(d)) + 1
+        exec_day = dates[pos].normalize() if pos < len(dates) else None
+        rows.append({
+            "信号日": d.date(),
+            "主要风险标的": "、".join(f"{t} {fmt_pct(v, 1)}" for t, v in risk.head(3).items()) or "—",
+            "风险资产": fmt_pct(risk.sum()),
+            "防御资产": fmt_pct(defense.sum()),
+            "现金": fmt_pct(max(0., 1 - w.sum())),
+            "成交笔数": counts.get(exec_day, 0) if exec_day is not None else 0,
+        })
+    return pd.DataFrame(rows).iloc[::-1].reset_index(drop=True)
+
+
 def account_view(state, navdf):
     """把账簿净值历史补成可展示口径：累计投入、净盈亏、剔除入金的 TWR 与对照。"""
     df = navdf.copy()
@@ -343,7 +399,7 @@ with st.expander("页签与设置说明（哪里能改什么）"):
 | --- | --- | --- | --- |
 | 侧栏 | 回测口径 | 策略、频率、账户规模、每月追加、回测起止日、基准、策略参数与成本（仅本次会话覆盖） | 不改策略代码、模拟盘或真实账户 |
 | 回测·收益曲线 / 回测·绩效 | 展示回测结果 | 曲线口径、对数坐标 | 结果由侧栏决定 |
-| 回测·当期选股 | 最新目标权重与调仓差额 | 「编辑当前持仓」里的占比与现金比例 | 策略权重只读；金额按侧栏账户规模折算 |
+| 回测·当期选股 | 最新 + 历史调仓日目标权重、调仓差额 | 「编辑当前持仓」里的占比与现金比例；历史信号日下拉 | 策略权重只读；金额按侧栏账户规模折算 |
 | 回测·成交记录 / 数据与状态 / 策略详解 | 历史成交、股票池与数据状态、策略规则与参数 | 无（纯展示） | — |
 | 模拟盘 | 前向逐日推进的纸面账户 | 账户配置（起始日、策略、频率、资金、月供）、建立/重建 | 不改回测；云端改动为临时 |
 | 历史回放 | 假设更早开始的推演 | 起止日、策略、频率、每月追加 | 不改回测与模拟盘，只算一次 |
@@ -438,7 +494,7 @@ with tab2:
 
 # ------------------------------------------------------------ 当期选股
 with tab3:
-    st.caption("本页只读展示最新目标权重，金额按侧栏「账户规模 / 初始本金」折算；"
+    st.caption("本页只读展示最新与历史调仓日的目标权重，金额按侧栏「账户规模 / 初始本金」折算；"
                "往下滚动到「当前持仓 → 目标持仓（调仓差额）」，可编辑真实账户的持仓占比并试算买卖差额。")
     last_trade = result.trades["date"].max() if not result.trades.empty else "暂无"
     if schedule["signal"] and schedule["execution"]:
@@ -466,14 +522,7 @@ with tab3:
            "shares": "参考股数", "score": "综合评分", "momentum_6m": "6M动量",
            "momentum_12m": "12M动量", "momentum_short": "短动量", "momentum_long": "长动量",
            "ann_vol": "年化波动", "rsi": "RSI", "dev_ma20": "偏离MA20"}
-    show = hold.rename(columns=ren)
-    for c in ["目标权重", "6M动量", "12M动量", "短动量", "长动量", "年化波动", "偏离MA20"]:
-        if c in show: show[c] = show[c].map(lambda v: fmt_pct(v) if pd.notna(v) else "-")
-    for c in ["目标金额", "最新价"]:
-        if c in show: show[c] = show[c].map(lambda v: f"${v:,.2f}" if pd.notna(v) else "-")
-    if "参考股数" in show: show["参考股数"] = show["参考股数"].map(lambda v: f"{v:.2f}" if pd.notna(v) else "-")
-    if "综合评分" in show: show["综合评分"] = show["综合评分"].map(lambda v: f"{v:.3f}" if pd.notna(v) else "-")
-    if "RSI" in show: show["RSI"] = show["RSI"].map(lambda v: f"{v:.1f}" if pd.notna(v) else "-")
+    show = format_show(hold, ren)
 
     c1, c2 = st.columns([1.15, 1])
     with c1:
@@ -500,6 +549,35 @@ with tab3:
         fig.update_layout(**PLOT_LAYOUT, title="目标权重分布 (%)", yaxis=dict(autorange="reversed"),
                           xaxis_title="权重 (%)", height=max(320, 42 * len(hold)))
         st.plotly_chart(fig, width="stretch")
+
+    st.markdown("---")
+    st.subheader("历史调仓日选股")
+    st.caption("选择任一调仓信号日，查看当日的目标权重与选中标的；金额按该日未复权收盘价与侧栏账户规模折算，"
+               "是目标而非已成交持仓。阈值再平衡会跳过小幅漂移，所以不是每个信号日都有成交。")
+    hist_dates = list(signal.weights.index)[::-1]
+    hc1, hc2 = st.columns([1, 3])
+    with hc1:
+        picked = st.selectbox("调仓信号日", hist_dates, key="hist_signal_date",
+                              format_func=lambda d: f"{d.date()}" + ("（最新）" if d == signal_date else ""))
+    ph = signal_holdings(signal, panel, float(capital), picked)
+    if not signal.diagnostics.empty and "date" in signal.diagnostics.columns:
+        pdiag = signal.diagnostics.loc[signal.diagnostics["date"] == picked]
+        if len(pdiag):
+            ph = ph.merge(pdiag[["ticker"] + num_cols], on="ticker", how="left")
+    pshow = format_show(ph, {**ren, "price": "信号日收盘价"}) \
+        if "price" in ph.columns else format_show(ph, ren)
+    p_def = ph.loc[ph["ticker"].isin(cfg.DEFENSIVE_ASSETS), "weight"].sum()
+    p_risk = ph["weight"].sum() - p_def
+    p_cash = max(0., 1. - ph["weight"].sum())
+    with hc2:
+        st.dataframe(pshow, width="stretch", hide_index=True)
+        st.markdown(f'<div class="card"><b>{picked.date()} 目标</b> · '
+                    f'风险资产 {fmt_pct(p_risk)} · 防御资产 {fmt_pct(p_def)} · 现金 {fmt_pct(p_cash)}'
+                    f'<br/><span class="note">金额与参考股数按该日收盘价折算，未预扣交易成本；'
+                    f'是否成交以「最近成交 / 全部交易流水」为准。</span></div>', unsafe_allow_html=True)
+    with st.expander("全部调仓日一览（按信号日倒序）"):
+        st.dataframe(signal_history(signal, result.trades, panel), width="stretch", hide_index=True)
+        st.caption("「成交笔数」按信号日的下一交易日收盘成交归集（首次建仓不计入）；0 表示该信号日被阈值跳过或尚无下一交易日成交。")
 
     st.subheader("当前持仓 → 目标持仓（调仓差额）")
     cur_cfg = cfg.load_current_holdings()
