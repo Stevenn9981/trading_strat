@@ -9,8 +9,13 @@ __pycache__/
 # Streamlit Cloud 需要的是面板 data_cache/panel_*.parquet，因此面板必须入库
 data_cache/prices/
 
-# 运行日志不入版本库
-reports/*.log
+# 本地长历史研究面板：只供 research/ 使用，网站不读取
+data_cache/long/
 
-# 研究中间产物（体积大，可重新生成）
-reports/*_returns.parquet
+# 日报是唯一需要入库的报告；其余都是本地研究中间产物
+reports/*
+!reports/latest.json
+
+# 本地研究代码、脚本与工作流副本：不入库，也不参与网站运行
+research/
+.codebuddy/

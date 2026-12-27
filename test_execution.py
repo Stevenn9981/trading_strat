@@ -37,7 +37,7 @@ class ExecutionTests(unittest.TestCase):
         dates = pd.bdate_range('2024-01-29', periods=8)
         px = pd.DataFrame(10., index=dates, columns=['QQQ', 'SGOV', 'GLDM'])
         panel = Panel(px, px, px * 0)
-        conf = dict(strategy_key='cash_core_band', rebalance_freq='ME', initial_capital=1000.,
+        conf = dict(strategy_key='momentum_growth', rebalance_freq='ME', initial_capital=1000.,
                     initial_mode='cash', overrides={'slippage': 0.})
         full, _ = engine.replay(conf, str(dates[0].date()), panel=panel)
         incremental = engine.create_state(conf, panel, start_date=str(dates[0].date()))
@@ -169,11 +169,11 @@ class EndDateTests(unittest.TestCase):
         from runner import evaluate
         dates = pd.bdate_range('2024-01-02', periods=30)
         overrides = dict(initial_capital=1000., fee_per_order=0., slippage=0.,
-                         start_date=str(dates[2].date()))
+                         start_date=str(dates[2].date()), rebalance_freq='2W')
         panel = self.panel(dates)
-        full, full_sig = evaluate('cash_core_band', overrides, panel)
+        full, full_sig = evaluate('momentum_growth', overrides, panel)
         cutoff = str(dates[14].date())
-        short, short_sig = evaluate('cash_core_band', {**overrides, 'end_date': cutoff}, panel)
+        short, short_sig = evaluate('momentum_growth', {**overrides, 'end_date': cutoff}, panel)
         self.assertEqual(short.params['end_date'], cutoff)
         self.assertEqual(full.params['end_date'], '')
         self.assertEqual(short.nav.index[-1], dates[14])
@@ -184,13 +184,13 @@ class EndDateTests(unittest.TestCase):
         pd.testing.assert_frame_equal(short.trades, full.trades.loc[
             pd.to_datetime(full.trades.date) <= dates[14]].reset_index(drop=True))
         with self.assertRaises(ValueError):
-            evaluate('cash_core_band', {**overrides, 'end_date': str(dates[1].date())}, panel)
+            evaluate('momentum_growth', {**overrides, 'end_date': str(dates[1].date())}, panel)
 
     def test_replay_end_date_matches_prefix_and_validates_range(self):
         from paper import engine
         dates = pd.bdate_range('2024-01-29', periods=16)
         panel = self.panel(dates)
-        conf = dict(strategy_key='cash_core_band', rebalance_freq='ME', initial_capital=1000.,
+        conf = dict(strategy_key='momentum_growth', rebalance_freq='ME', initial_capital=1000.,
                     initial_mode='cash', overrides={'slippage': 0.})
         full, _ = engine.replay(conf, str(dates[0].date()), panel=panel)
         cutoff = str(dates[9].date())
@@ -208,7 +208,7 @@ class EndDateTests(unittest.TestCase):
         trend = np.linspace(10., 12., len(dates))
         px = pd.DataFrame({'QQQ': trend, 'SGOV': 10., 'GLDM': 10.}, index=dates)
         panel = Panel(px, px, px * 0)
-        conf = dict(strategy_key='cash_core_band', rebalance_freq='ME', initial_capital=1000.,
+        conf = dict(strategy_key='momentum_growth', rebalance_freq='ME', initial_capital=1000.,
                     initial_mode='cash', overrides={'fee_per_order': 0., 'slippage': 0.})
         flat, _ = engine.replay(conf, str(dates[0].date()), panel=panel)
         amount = 500.

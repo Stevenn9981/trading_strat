@@ -248,7 +248,7 @@ with st.sidebar:
             p["max_weight"] = st.slider("单标的上限", 0.10, 0.70, float(d["max_weight"]), 0.05)
             p["max_ann_vol"] = st.slider("年化波动上限", 0.30, 1.20, float(d["max_ann_vol"]), 0.05)
             if "target_vol" in d:
-                p["target_vol"] = st.slider("目标年化波动（稳健版）", 0.08, 0.30, float(d["target_vol"]), 0.01,
+                p["target_vol"] = st.slider("目标年化波动", 0.08, 0.30, float(d["target_vol"]), 0.01,
                                             help="目标越高，通常保留的风险资产越多；调节后请比较扣费后的收益和回撤。")
             p["buffer_mult"] = st.slider("持仓缓冲系数", 1.0, 2.5, float(d["buffer_mult"]), 0.1)
             p["regime_filter"] = st.checkbox("QQQ 跌破均线时降仓", bool(d["regime_filter"]))
@@ -707,15 +707,19 @@ STRATEGY_GUIDES = {
                    "max_weight", "buffer_mult"],
         "notes": "日历与状态开关是在同一段历史上挖掘出来的，存在样本内拟合风险；目标波动是仓位缩放依据，不是亏损上限。默认月度检查，10 个百分点阈值会跳过小幅漂移。",
     },
-    "cash_core_band": {
-        "intro": "固定 81% SGOV、9% GLDM、10% QQQ，用 4.5 个百分点阈值少交易。",
+    "momentum_growth": {
+        "intro": "跨资产动量选最强 1 只 + QQQ 底仓，按风险仓波动预算控制仓位，"
+                 "用含 35% 黄金的防御仓承接余款；在回撤 <= 15% 的约束下以近年年化为优先目标。",
         "steps": [
-            "每个检查日的目标权重恒定：SGOV 0.81 / GLDM 0.09 / QQQ 0.10；某标的当日无有效价格时不给权重。",
-            "成交引擎在下一交易日收盘执行：`band=0.045`，若持仓名单未变且所有标的实际权重与目标偏差都 < 4.5 个百分点，整次跳过。",
-            "其余时间份额不变、权重随价格漂移；现金不计息，不借款。",
+            "**动量打分**：候选 25 只（QQQ/SPY/IWM/RSP/VTI/VXUS/EFA/EEM/EWY/SMH/SOXX/VGT/XLK/IGV/XLV/XLF/XLE/XLI/VNQ/GLD/IEF/TLT/TIP/HYG/LQD）。信号日 T 的动量 = `P[T−42] / P[T−42−189] − 1`（约 12 个月、跳过最近 2 个月），要求 `动量 > 0` 且 `P[T] > 100 日均线`。合格者按动量降序取第 1 名；一只都不合格时该部分留作现金。",
+            "**风险仓**：30% 给 QQQ 底仓，70% 给选中的动量标的；若选中的就是 QQQ，两部分合并为 100% QQQ。",
+            "**波动预算**：把风险仓（不含 SGOV/SHV/SHY 等现金类）归一化，用前一日权重 × 当日收益算组合收益，取 126 日滚动标准差 × √252 得已实现波动；`暴露 = min(1, 0.09 / 已实现波动)`，风险仓各权重乘该暴露。现金期不改变归一化后的风险结构，避免波动估计塌缩。",
+            "**防御仓**：剩余现金按 65% SGOV + 35% GLDM 分配；最后成交引擎按 15 个百分点阈值决定是否真的调仓，阈值比其它策略更宽以少交易。",
         ],
-        "params": ["rebalance_freq", "rebalance_band", "fee_per_order", "slippage"],
-        "notes": "收益主要来自短债（复权价含分红再投），少量黄金与纳指；少交易是为了省每笔 $2 固定费。2005 年以来 22 年长历史上年化 4.73%、最大回撤 -4.55%（原 80/10/10、2pp 为 4.65% / -5.24%），交易 36 笔。短债收益受利率变化影响，黄金与科技股均可能下跌。",
+        "params": ["rebalance_freq", "rebalance_band", "core_asset", "core_weight", "momentum_lookback",
+                   "momentum_skip", "ma_window", "basket", "top_n", "vol_lookback", "vol_window",
+                   "target_vol", "gold_share", "defensive_asset", "gold_asset"],
+        "notes": "以「最大回撤 <= 15%」为硬约束、主要最大化近些年的年化：默认窗口（2022-12-27 起）22.90% / -13.41%、Sharpe 1.67、Calmar 1.71、129 笔；2019 年起 18.08%；22 年长历史 12.63% / -13.79%、718 笔。费用加倍 -14.21%、2005–2026 全部起始年最差 -13.92%、3 年滚动窗口最差 -13.79%，均在 15% 以内。默认月度检查；双周在官网默认窗口为 20.01% / -14.06%，但在仅本地研究的 22 年长历史上会到 -18.10%，因此不要把 22 年口径改成双周。目标波动不是亏损上限，动量转折、波动跳升与黄金/短债同时走弱都会带来损失。",
     },
     "xs_momentum_core": {
         "intro": "40% QQQ 底仓 + 60% 跨资产动量最强 1 只，按风险仓自身波动缩放到 5% 目标波动，余款 80% SGOV + 20% GLDM。",

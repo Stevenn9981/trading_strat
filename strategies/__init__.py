@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Dict, List
 
-from . import cash_core_band, qqq_sector_alpha, vol_target_alpha, xs_momentum_core
+from . import momentum_growth, qqq_sector_alpha, vol_target_alpha, xs_momentum_core
 from .base import Context, SignalResult, StrategySpec, rebalance_dates
 
 SPECS: Dict[str, StrategySpec] = {
@@ -26,14 +26,19 @@ SPECS: Dict[str, StrategySpec] = {
                   "目标波动也不是亏损上限。",
         defaults=vol_target_alpha.DEFAULTS, func=vol_target_alpha.generate,
     ),
-    cash_core_band.KEY: StrategySpec(
-        key=cash_core_band.KEY,
-        name="短债核心 + 黄金与纳指", badge="防守", risk="低",
-        summary="81% SGOV、9% GLDM、10% QQQ；仅在调仓检查日持仓名单变化或任一权重偏差达到 4.5 个百分点时再平衡。",
-        rationale="以短期美债为主，少交易以控制固定费用。2005 年以来 22 年长历史上年化 4.73%、"
-                  "最大回撤 -4.55%（原 80/10/10、2pp 为 4.65% / -5.24%），交易笔数由 102 降至 36。"
-                  "短债收益受利率影响，黄金与科技股均可能下跌。",
-        defaults=cash_core_band.DEFAULTS, func=cash_core_band.generate,
+    momentum_growth.KEY: StrategySpec(
+        key=momentum_growth.KEY,
+        name="跨资产动量增强", badge="增强", risk="中",
+        summary="每月末在 25 只跨资产 ETF 中按 12 个月减最近 2 个月动量选出最强 1 只"
+                "（需动量为正且站上 100 日均线），风险仓 = 30% QQQ 底仓 + 70% 动量标的；"
+                "按风险仓自身 126 日波动缩放到 9% 目标波动，余款 65% SGOV + 35% GLDM，"
+                "15 个百分点调仓阈值，月度检查。",
+        rationale="以「最大回撤 <= 15%」为硬约束、主要最大化近些年的年化收益。"
+                  "网站默认窗口（2022-12-27 起）年化 22.90%、最大回撤 -13.41%、Sharpe 1.67、Calmar 1.71；"
+                  "2019 年起 18.08%，22 年长历史 12.63% / -13.79%，费用加倍 -14.21%。"
+                  "目标波动与黄金防御仓都只是仓位缩放依据，不是亏损上限；"
+                  "动量转折、波动跳升和黄金/短债同时走弱都会带来损失。",
+        defaults=momentum_growth.DEFAULTS, func=momentum_growth.generate,
     ),
     xs_momentum_core.KEY: StrategySpec(
         key=xs_momentum_core.KEY,
