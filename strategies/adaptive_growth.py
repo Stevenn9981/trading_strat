@@ -24,10 +24,10 @@ RISK = ["QQQ", "SPY", "RSP", "AVUV", "IWM", "VTI", "VXUS", "SMH", "SOXX", "VGT",
         "XLK", "IGV", "XLV", "XLF", "XLE", "XLI", "VNQ", "EWY", "EWJ"]
 DEFAULTS = {
     "rebalance_freq": "ME",
-    "rebalance_band": 0.10,
+    "rebalance_band": 0.03,
     "core_asset": "QQQ",
     "core_weight": 0.60,
-    "alpha_on": 0.10,
+    "alpha_on": 0.0,
     "alpha_off": 0.95,
     "state_ma": 100,
     "state_momentum": 252,
@@ -41,9 +41,10 @@ DEFAULTS = {
     "vol_estimator": "down",       # roll=普通波动 / down=下行波动
     "short_window": 21,
     "short_weight": 0.50,
+    "smooth": 0,
     "risk_months": (10, 11, 12, 1, 2, 3, 4, 5),
     "off_season_exposure": 0.70,
-    "gold_share": 0.50,
+    "gold_share": 0.60,
     "defensive_asset": cfg.CASH_PROXY,
     "max_weight": 0.60,
     "max_ann_vol": 0.75,
@@ -158,6 +159,8 @@ def generate(ctx: Context) -> SignalResult:
     else:
         realized = port.rolling(w_long, min_periods=40).std() * np.sqrt(252)
     exposure = realized.rdiv(float(p["target_vol"])).clip(upper=1.).fillna(1.)
+    if int(p.get("smooth", 0)) > 0:
+        exposure = exposure.ewm(span=int(p["smooth"]), min_periods=1).mean()
     rows = {}
     for d in dates:
         w = (blended.loc[d] * exposure.loc[d]).copy()
