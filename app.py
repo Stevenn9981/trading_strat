@@ -450,12 +450,14 @@ with tab1:
         monthly["month"] = monthly.index.month
         heat = monthly.pivot_table(index="year", columns="month", values="strategy") * 100
         heat.columns = [f"{c}月" for c in heat.columns]
-        fig3 = go.Figure(go.Heatmap(z=heat.values, x=list(heat.columns), y=list(heat.index),
+        fig3 = go.Figure(go.Heatmap(z=heat.values, x=list(heat.columns),
+                                    y=[str(y) for y in heat.index],
                                     colorscale=[[0, RED], [0.5, "#ffffff"], [1, GREEN]],
                                     zmid=0, text=np.round(heat.values, 1),
                                     texttemplate="%{text}", hoverongaps=False,
                                     colorbar=dict(title="%")))
-        fig3.update_layout(**PLOT_LAYOUT, title="策略月度时间加权收益 (%)")
+        fig3.update_layout(**PLOT_LAYOUT, title="策略月度时间加权收益 (%)",
+                           yaxis=dict(type="category", title="年份"))
         st.plotly_chart(fig3, width="stretch")
 
 # ------------------------------------------------------------ 绩效指标
