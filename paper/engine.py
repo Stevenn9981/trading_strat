@@ -74,12 +74,29 @@ def create_state(conf: Dict, panel: Panel, start_date: Optional[str] = None) -> 
         raise ValueError("每月追加金额必须为非负有限数值")
     shares: Dict[str, float] = {}
     cash = capital
-    if conf.get("initial_mode", "current_holdings") == "current_holdings":
+    mode = conf.get("initial_mode", "current_holdings")
+    if mode == "current_holdings":
         for t, w in cfg.CURRENT_HOLDINGS.items():
             px = _price(panel, t, start)
             if np.isfinite(px) and px > 0:
                 shares[t] = capital * float(w) / px
                 cash -= capital * float(w)
+    elif mode == "strategy":
+        # 用截至 start 的最近一个「已确认」调仓信号构造起始持仓，只用 <= start 的数据。
+        sub = Panel(*(df.loc[:start] for df in (panel.adj_close, panel.close, panel.volume)))
+        try:
+            sig = signal_weights(sub, conf)
+        except Exception:  # noqa: BLE001  历史不足或策略异常时退化为全现金起步
+            sig = None
+        if sig is not None and len(sig):
+            for t, w in sig.iloc[-1].items():
+                if not np.isfinite(w) or w <= 0:
+                    continue
+                px = _price(panel, str(t), start)
+                if np.isfinite(px) and px > 0:
+                    shares[str(t)] = capital * float(w) / px
+                    cash -= capital * float(w)
+    cash = max(float(cash), 0.0)
     base_prices = {t: _price(panel, t, start) for t in shares}
     base_prices["QQQ"] = _price(panel, "QQQ", start)
 

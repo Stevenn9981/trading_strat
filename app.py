@@ -402,7 +402,7 @@ with st.expander("页签与设置说明（哪里能改什么）"):
 | 回测·当期选股 | 最新 + 历史调仓日目标权重、调仓差额 | 「编辑当前持仓」里的占比与现金比例；历史信号日下拉 | 策略权重只读；金额按侧栏账户规模折算 |
 | 回测·成交记录 / 数据与状态 / 策略详解 | 历史成交、股票池与数据状态、策略规则与参数 | 无（纯展示） | — |
 | 模拟盘 | 前向逐日推进的纸面账户 | 账户配置（起始日、策略、频率、资金、月供）、建立/重建 | 不改回测；云端改动为临时 |
-| 历史回放 | 假设更早开始的推演 | 起止日、策略、频率、每月追加 | 不改回测与模拟盘，只算一次 |
+| 历史回放 | 假设更早开始的推演 | 起止日、策略、频率、起始持仓、每月追加 | 不改回测与模拟盘，只算一次 |
 
 策略产生的目标权重是比例，账户规模只在折算金额与计算每笔 $2 固定费时起作用。
 """)
@@ -992,7 +992,8 @@ with tab8:
     st.subheader("历史回放：如果更早开始按这个策略做")
     st.caption("用与模拟盘完全相同的账簿、成本与信号口径，把起点放到历史某一天，"
                "推进到选定截止日（默认当天，北京时间；晚于数据日等价于最新行情日）。"
-               "起始日默认 2026-01-01，非交易日自动取此前最近交易日。"
+               "起始日默认 2026-01-01，非交易日自动取此前最近交易日；"
+               "起始持仓默认按所选策略在起始日之前最近一次已确认信号的目标权重建仓，避免被当前持仓主导早期曲线。"
                "这是基于历史数据的假设推演，不是真实前向交易；本页控件只影响这次推演，不改回测或模拟盘账簿。")
     rp_base = paper_store.load_config()
     r1, r2, r3, r4 = st.columns([1, 1, 1, 1])
@@ -1012,10 +1013,18 @@ with tab8:
                            index=["2W", "ME"].index(rp_base["rebalance_freq"]), key="rp_freq")
     r5, r6 = st.columns([1, 3])
     with r5:
+        rp_mode = st.selectbox("起始持仓", ["strategy", "current_holdings", "cash"],
+                               format_func=lambda x: {"strategy": "策略目标持仓（推荐）",
+                                                      "current_holdings": "当前持仓 + 现金",
+                                                      "cash": "全部现金"}[x],
+                               key="rp_mode",
+                               help="策略目标持仓：按起始日之前最近一次已确认调仓信号的目标权重建仓；"
+                                    "当前持仓：从你的真实持仓起步，等第一次调仓才切换；全部现金：等首次调仓建仓。")
         rp_amount = st.number_input("每月追加 (USD)", min_value=0, value=0, step=100,
                                     help="起始月不追加；从次月起每月首个交易日入金。", key="rp_amount")
     with r6:
-        st.caption("起始月不追加，从次月起每月首个交易日收盘前入金，现金参与当日调仓；"
+        st.caption("「策略目标持仓」只用起始日及之前的数据生成信号，不含未来信息；历史不足以生成信号时自动退化为全现金起步。"
+                   "起始月不追加，从次月起每月首个交易日收盘前入金，现金参与当日调仓；"
                    "QQQ 持有与起始持仓不动对照同额入金。收益、年化与超额均剔除入金（TWR），"
                    "期末资产与净盈亏包含入金；不影响真实模拟盘账簿。")
     if rp_end < rp_start:
@@ -1023,7 +1032,7 @@ with tab8:
     else:
         if st.button("运行历史回放", type="primary"):
             rp_conf = {**rp_base, "strategy_key": rp_key, "rebalance_freq": rp_freq,
-                       "monthly_contribution": float(rp_amount)}
+                       "initial_mode": rp_mode, "monthly_contribution": float(rp_amount)}
             st.session_state["rp"] = (json.dumps(rp_conf, sort_keys=True, default=str),
                                       str(rp_start), str(rp_end), float(rp_amount))
         rp = st.session_state.get("rp")
@@ -1082,7 +1091,7 @@ with tab8:
                        f"附加佣金 ${s_rp.get('proportional_fee_usd', 0):,.2f}。"
                        "信号在周期末确认、下一交易日收盘成交，缺报价或阈值未达时整次跳过。")
         else:
-            st.caption("设定日期、策略与每月追加金额后点击「运行历史回放」查看结果。")
+            st.caption("设定日期、策略、起始持仓与每月追加金额后点击「运行历史回放」查看结果。")
 
 st.divider()
 st.caption(f"最新行情日（交易日）{status['panel_date']}｜上次更新 {timefmt.beijing(status['last_update'])}｜"
