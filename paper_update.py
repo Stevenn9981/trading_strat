@@ -11,7 +11,8 @@ from __future__ import annotations
 import argparse
 import json
 
-from data import fetcher, store, universe
+import data_guard
+from data import store, universe
 from paper import engine, store as pstore
 from strategies import ORDER
 
@@ -38,6 +39,13 @@ def main() -> int:
                      ("monthly_contribution", args.monthly_contribution)):
         if val is not None:
             conf[key] = val
+    # 先确认行情可用，再改配置或清空账簿
+    res, problems, _ = data_guard.update_and_check(universe.all_tickers())
+    print(f"行情更新：成功 {res['ok']}/{res['symbols']}，失败 {len(res['failed'])}")
+    if problems:
+        print(f"数据检查未通过，模拟盘未改动：{problems}")
+        return 2
+
     if any([args.strategy, args.freq, args.capital, args.mode,
             args.monthly_contribution is not None, args.start_date]):
         pstore.save_config(conf)
@@ -46,9 +54,6 @@ def main() -> int:
         pstore.clear()
         conf["start_date"] = args.start_date or ""
 
-    tickers = universe.all_tickers()
-    res = fetcher.update_prices(tickers)
-    print(f"行情更新：成功 {res['ok']}/{res['symbols']}，失败 {len(res['failed'])}")
     panel = store.build_panel()
     print(f"面板：{len(panel.dates)} 个交易日 × {len(panel.tickers)} 标的，最新 {panel.last_date}")
 

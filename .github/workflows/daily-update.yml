@@ -8,6 +8,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: daily-update
@@ -53,3 +54,17 @@ jobs:
                 commit -m "chore: 每日行情与日报更新 $(date -u +%F)"
             git push
           fi
+
+      # 以下通知都走 GitHub Issue；邮件由 GitHub 按账号通知设置发送
+      - name: 关闭已恢复的告警并发送月末调仓提醒
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          python notify.py resolve
+          python notify.py reminder
+
+      - name: 更新失败或数据被拦截时告警
+        if: failure()
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python notify.py alert

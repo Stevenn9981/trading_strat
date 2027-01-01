@@ -17,6 +17,7 @@ from pathlib import Path
 from tempfile import NamedTemporaryFile
 
 import config as cfg
+import data_guard
 import timefmt
 from backtest import current_holdings, run_backtest
 from data import fetcher, store, universe
@@ -128,11 +129,15 @@ def main() -> int:
         if i % 20 == 0 or i == total:
             log.info("行情更新 %d/%d (%s: %s)", i, total, sym, status)
 
-    result = fetcher.update_prices(tickers, callback=progress)
+    result, problems, expected = data_guard.update_and_check(tickers, callback=progress)
     log.info("行情完成: 成功 %d, 失败 %d, 源分布 %s",
              result["ok"], len(result["failed"]), result["sources"])
     if result["failed"]:
         log.warning("失败标的: %s", [f["ticker"] for f in result["failed"]])
+
+    if problems:
+        log.error("数据检查未通过（应到 %s），不更新面板、目标与模拟盘: %s", expected.date(), problems)
+        return 2
 
     if args.extended_history:
         ext = fetcher.extend_history(tickers, callback=progress)

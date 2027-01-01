@@ -12,12 +12,13 @@ import numpy as np
 import pandas as pd
 import plotly.graph_objects as go
 import streamlit as st
-from pandas.tseries.holiday import AbstractHolidayCalendar, GoodFriday, USFederalHolidayCalendar
 
 import config as cfg
+import data_guard
+import market_calendar
 import timefmt
 from backtest import current_holdings
-from data import fetcher, store, universe
+from data import store, universe
 from execution import rebalance
 from paper import engine as paper_engine, store as paper_store
 from runner import available_start, default_params, evaluate
@@ -96,18 +97,11 @@ def kpi(label, value, sub=""):
                 unsafe_allow_html=True)
 
 
-class _MarketCalendar(AbstractHolidayCalendar):
-    """近似美股休市日：联邦假日中剔除美股照常开市的两天，补上 Good Friday。"""
-    rules = [r for r in USFederalHolidayCalendar.rules
-             if r.name not in ("Columbus Day", "Veterans Day")] + [GoodFriday]
-
-
 def rebalance_schedule(freq: str) -> dict:
     """预计下一个周期末信号日与其后的成交日；未来日历为近似，最终以实际行情为准。"""
     last = panel.dates[-1]
     start, end = last + pd.Timedelta(days=1), last + pd.Timedelta(days=120)
-    holidays = _MarketCalendar().holidays(start=start, end=end)
-    future = pd.DatetimeIndex(pd.bdate_range(start, end=end).difference(holidays))[:45]
+    future = market_calendar.sessions(start, end)[:45]
     ends = rebalance_dates(pd.DatetimeIndex(panel.dates).append(future), freq)
     confirmed = rebalance_dates(panel.dates, freq)[:-1]
     upcoming = ends[ends > last]
@@ -343,7 +337,12 @@ with st.sidebar:
             bar = st.progress(0.0)
             def cb(i, total, sym, stt):
                 bar.progress(i / total, f"{i}/{total} {sym}")
-            r = fetcher.update_prices(uni["ticker"].tolist(), callback=cb)
+            r, problems, _ = data_guard.update_and_check(uni["ticker"].tolist(), callback=cb, waits=())
+            if problems:
+                bar.empty()
+                st.error("行情检查未通过，已保留原有目标："
+                         + "；".join(f"{t} {msg}" for t, msg in problems.items()))
+                st.stop()
             new_panel = store.build_panel()
             try:
                 paper_engine.advance_to_latest(new_panel)
@@ -362,6 +361,10 @@ with st.sidebar:
 result, signal = cached_evaluate(key, json.dumps(p, sort_keys=True, default=str))
 m = result.metrics
 st.title("美股 ETF 选股策略平台（纯 ETF 池）")
+expected_day = market_calendar.latest_closed_session()
+if pd.Timestamp(panel.dates[-1]) < expected_day:
+    st.warning(f"行情停在 {panel.dates[-1].date()}，最近已收盘的交易日是 {expected_day.date()}。"
+               "可能是今天的自动更新还没跑完，或数据异常被拦截；更新前请勿按本页目标调仓。")
 st.markdown(f'<div class="card"><b>{spec.badge} · {spec.name}（风险：{spec.risk}）</b><br/>'
             f'{spec.summary}<br/><span class="note">推荐理由：{spec.rationale}</span></div>',
             unsafe_allow_html=True)

@@ -255,5 +255,81 @@ class GoldTrendTests(unittest.TestCase):
                                       apply_gold_trend(w, self.px.loc[:d[0]], 100, 'SGOV'))
 
 
+class MarketCalendarTests(unittest.TestCase):
+    def test_sessions_around_new_year(self):
+        import market_calendar as mc
+        ts = pd.Timestamp
+        self.assertEqual(mc.next_session('2026-12-31'), ts('2027-01-04'))
+        self.assertEqual(mc.last_month_end_session('2027-01-04'), ts('2026-12-31'))
+        # 2028-01-01 是周六，美股 2027-12-31 照常开市
+        self.assertEqual(mc.last_month_end_session('2028-01-02'), ts('2027-12-31'))
+
+    def test_latest_closed_session_uses_new_york_close(self):
+        import market_calendar as mc
+        from datetime import datetime, timezone
+        at = lambda *a: mc.latest_closed_session(datetime(*a, tzinfo=timezone.utc))
+        self.assertEqual(at(2026, 12, 31, 20, 0), pd.Timestamp('2026-12-30'))  # 盘中
+        self.assertEqual(at(2026, 12, 31, 22, 0), pd.Timestamp('2026-12-31'))  # 收盘后
+        self.assertEqual(at(2027, 1, 1, 22, 0), pd.Timestamp('2026-12-31'))    # 元旦
+        self.assertEqual(at(2026, 7, 1, 20, 45), pd.Timestamp('2026-07-01'))   # 夏令时
+
+
+class DataGuardTests(unittest.TestCase):
+    def setUp(self):
+        import market_calendar as mc
+        self.day = pd.Timestamp('2026-12-31')
+        idx = mc.sessions('2025-06-02', self.day)
+        self.good = pd.DataFrame({'adj_close': 10., 'close': 10.}, index=idx)
+
+    def check(self, bad):
+        import data_guard
+        frames = {'QQQ': self.good, 'XLV': bad}
+        return data_guard.check(self.day, list(frames), frames.get)
+
+    def test_accepts_good_and_rejects_each_defect(self):
+        self.assertEqual(self.check(self.good), {})
+        jump, nan = self.good.copy(), self.good.copy()
+        jump.iloc[-1] = 5.
+        nan.iloc[-1] = np.nan
+        for name, bad in {'missing': None, 'stale': self.good.iloc[:-1], 'nan': nan,
+                          'gap': self.good.drop(self.good.index[-30]), 'jump': jump,
+                          'short': self.good.iloc[-100:]}.items():
+            with self.subTest(name):
+                self.assertEqual(list(self.check(bad)), ['XLV'])
+
+    def test_required_covers_every_ticker_strategies_can_hold(self):
+        import data_guard
+        from strategies import adaptive_growth, vol_target_alpha
+        need = set(data_guard.required_tickers())
+        for mod in (adaptive_growth, vol_target_alpha):
+            self.assertLessEqual({*mod.RISK, *mod.TECH, 'SGOV', 'GLDM'}, need)
+
+
+class ReminderTests(unittest.TestCase):
+    def remind(self, last):
+        import market_calendar as mc
+        import notify
+        dates = mc.sessions('2026-10-01', last)
+        panel = Panel(*(pd.DataFrame(1., index=dates, columns=['SGOV']) for _ in range(3)))
+
+        def evaluate(key, overrides=None, panel=None):
+            from strategies.base import rebalance_dates
+            idx = rebalance_dates(panel.dates, 'ME')
+            w = pd.DataFrame({'SGOV': np.linspace(.5, .9, len(idx)), 'XLV': .1}, index=idx)
+            return None, SignalResult(w, pd.DataFrame())
+        return notify.reminder(panel, evaluate)
+
+    def test_only_fires_on_signal_day_or_trade_day(self):
+        self.assertIsNone(self.remind('2026-12-30'))
+        title, body = self.remind('2026-12-31')
+        self.assertIn('2027-01-04 收盘成交', title)
+        self.assertIn('2027-01-05 05:00', body)
+        self.assertNotIn('成交日已经收盘', body)
+        late_title, late = self.remind('2027-01-04')
+        self.assertEqual(late_title, title)  # 标题相同，才能避免重复提醒
+        self.assertIn('成交日已经收盘', late)
+        self.assertIsNone(self.remind('2027-01-05'))
+
+
 if __name__ == '__main__':
     unittest.main()

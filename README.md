@@ -113,6 +113,9 @@ git push -u origin main
 
 - `.github/workflows/daily-update.yml` 的 `cron: '0 22 * * 1-5'` 是 UTC 周一至周五 22:00，即北京时间周二至周六 06:00（美股收盘后），与本地任务口径一致。GitHub 定时任务在高峰时段可能延迟数十分钟，不保证准点；也支持 `workflow_dispatch` 手动触发。
 - 流程：安装 `pandas / numpy / requests / pyarrow` → `python daily_update.py`（重拉 50 只 ETF 近 5 年日线 → 构建面板 → 2 策略 × 双周/月度 × 无入金/月入金 $1,000 回测 → 推进模拟盘 → 写 `reports/latest.json`）→ `python build_site.py` → 提交 `data_cache/panel_*.parquet`、`docs/index.html`、`reports/latest.json`、`data_cache/last_update.json`、`paper/state.json`、`paper/nav.csv`（以及可能存在的 `paper/trades.csv`）。无文件变化时跳过提交。
+- **数据拦截**（`data_guard.py`）：两套策略的候选 ETF、`SGOV`/`GLDM`/`SPY` 与模拟盘持仓必须都有最近已收盘交易日的行情，近一年无缺口、至少 253 天历史、最新一天涨跌不超过 30%。不通过会在 1 分钟和 4 分钟后各重试一次（最后一次用 Yahoo），仍不通过则任务失败，不更新面板、日报与模拟盘，网站保留旧目标并提示行情过期。其余 ETF 抓取失败只提示、不拦截。
+- **Issue 通知**（`notify.py`）：月末信号确认后建一条「调仓提醒」，列出两套策略的目标与北京时间成交时刻；任务失败时建「数据告警」，恢复后自动关闭。同名 Issue 不会重复创建。Issue 的可见范围与仓库相同，内容只含目标权重，不含账户金额。邮件取决于 GitHub 账号 **Settings → Notifications** 是否开启。
+- 交易日历（`market_calendar.py`）按规则推算，不含临时休市；遇到时会误报一次告警，下一交易日自动恢复。
 - push 到 `main` 后 Streamlit Cloud 会自动重新部署/重载（通常几分钟内）；`GITHUB_TOKEN` 发起的 push 不会再次触发 Actions workflow，因此不会循环。
 - **云端是只读数据**：侧栏「更新今日行情」与「模拟交易 → 保存并重建模拟盘」只写当前容器，重启后丢失，界面会给出提示；持久化只靠 Actions。云端没有单标的缓存时，`store.status()` 按面板列数报告标的数。
 - 启用云端更新后，建议停掉本地 6 点 cron 和 IDE 自动任务，避免两边重复抓取与推进模拟盘。
