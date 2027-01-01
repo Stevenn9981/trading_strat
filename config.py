@@ -89,8 +89,10 @@ ETF_POOL: dict[str, tuple[str, str]] = {
     "EWJ": ("iShares MSCI Japan", "country"),
 }
 
-# 防御资产：大盘转弱时的资金停泊处，不参与动量排名
-DEFENSIVE_ASSETS = ["SGOV", "SHV", "BND", "AGG", "IEF", "TLT", "GLD", "GLDM"]
+# 防御资产（短债/债券）：大盘转弱时的资金停泊处，不参与动量排名
+DEFENSIVE_ASSETS = ["SGOV", "SHV", "BND", "AGG", "IEF", "TLT"]
+# 黄金单独归类：波动与回撤接近股票，不算防御资产
+GOLD_ASSETS = ["GLD", "GLDM", "IAU"]
 CASH_PROXY = "SGOV"
 
 # ---------------- 当前持仓（用户持仓截图，占比） ----------------

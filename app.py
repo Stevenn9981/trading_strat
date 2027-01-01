@@ -130,6 +130,22 @@ def format_show(df, ren):
     return show
 
 
+def label_types(df):
+    """把短债、债券与黄金从普通 ETF 中单独标出；黄金不算防御资产。"""
+    bonds = df["ticker"].isin(cfg.DEFENSIVE_ASSETS)
+    df.loc[bonds, "类型"] = "ETF/债券"
+    df.loc[df["ticker"].isin(["SGOV", "SHV"]), "类型"] = "ETF/短债"
+    df.loc[df["ticker"].isin(cfg.GOLD_ASSETS), "类型"] = "ETF/黄金"
+    return df
+
+
+def split_weights(w):
+    """按代码索引的权重拆成（风险资产, 短债/债券, 黄金, 现金）。"""
+    bond = w[w.index.isin(cfg.DEFENSIVE_ASSETS)].sum()
+    gold = w[w.index.isin(cfg.GOLD_ASSETS)].sum()
+    return w.sum() - bond - gold, bond, gold, max(0., 1. - w.sum())
+
+
 def signal_holdings(signal, panel, capital, when):
     """指定信号日的目标权重，按该日未复权收盘价与侧栏账户规模折算（非成交持仓）。"""
     w = signal.weights.loc[when]
@@ -144,12 +160,11 @@ def signal_holdings(signal, panel, capital, when):
     types = cached_universe().set_index("ticker")["asset_type"].to_dict()
     out.insert(1, "名称", out["ticker"].map(names))
     out.insert(2, "类型", out["ticker"].map(types).map({"stock": "纳指100成分", "etf": "ETF"}))
-    out.loc[out["ticker"].isin(cfg.DEFENSIVE_ASSETS), "类型"] = "ETF/防御资产"
-    return out
+    return label_types(out)
 
 
 def signal_history(signal, trades, panel):
-    """全部调仓信号日的选股摘要：主要风险标的、风险/防御/现金占比、下一交易日实际成交笔数。"""
+    """全部调仓信号日的选股摘要：主要风险标的、风险/短债/黄金/现金占比、下一交易日实际成交笔数。"""
     counts = {}
     if not trades.empty:
         counts = {pd.Timestamp(k).normalize(): int(v)
@@ -158,16 +173,17 @@ def signal_history(signal, trades, panel):
     rows = []
     for d, w in signal.weights.iterrows():
         w = w[w > 1e-6]
-        risk = w[~w.index.isin(cfg.DEFENSIVE_ASSETS)].sort_values(ascending=False)
-        defense = w[w.index.isin(cfg.DEFENSIVE_ASSETS)]
+        risk = w[~w.index.isin(cfg.DEFENSIVE_ASSETS + cfg.GOLD_ASSETS)].sort_values(ascending=False)
+        risk_w, bond_w, gold_w, cash_w = split_weights(w)
         pos = dates.searchsorted(pd.Timestamp(d)) + 1
         exec_day = dates[pos].normalize() if pos < len(dates) else None
         rows.append({
             "信号日": d.date(),
             "主要风险标的": "、".join(f"{t} {fmt_pct(v, 1)}" for t, v in risk.head(3).items()) or "—",
-            "风险资产": fmt_pct(risk.sum()),
-            "防御资产": fmt_pct(defense.sum()),
-            "现金": fmt_pct(max(0., 1 - w.sum())),
+            "风险资产": fmt_pct(risk_w),
+            "短债/债券": fmt_pct(bond_w),
+            "黄金": fmt_pct(gold_w),
+            "现金": fmt_pct(cash_w),
             "成交笔数": counts.get(exec_day, 0) if exec_day is not None else 0,
         })
     return pd.DataFrame(rows).iloc[::-1].reset_index(drop=True)
@@ -309,7 +325,7 @@ with st.sidebar:
             p["buffer_mult"] = st.slider("持仓缓冲系数", 1.0, 2.5, float(d["buffer_mult"]), 0.1)
             p["regime_filter"] = st.checkbox("QQQ 跌破均线时降仓", bool(d["regime_filter"]))
             p["exposure_floor"] = st.slider("弱市保留仓位", 0.0, 1.0, float(d["exposure_floor"]), 0.05)
-            p["defensive_asset"] = st.selectbox("防御资产", cfg.DEFENSIVE_ASSETS,
+            p["defensive_asset"] = st.selectbox("短债/债券标的", cfg.DEFENSIVE_ASSETS,
                                                 index=cfg.DEFENSIVE_ASSETS.index(d["defensive_asset"]))
 
     with st.expander("成本与口径"):
@@ -511,8 +527,7 @@ with tab3:
     types = uni.set_index("ticker")["asset_type"].to_dict()
     hold.insert(1, "名称", hold["ticker"].map(names))
     hold.insert(2, "类型", hold["ticker"].map(types).map({"stock": "纳指100成分", "etf": "ETF"}))
-    def_mask = hold["ticker"].isin(cfg.DEFENSIVE_ASSETS)
-    hold.loc[def_mask, "类型"] = "ETF/防御资产"
+    hold = label_types(hold)
     signal_date = signal.weights.index[-1]
     last_diag = signal.diagnostics.loc[signal.diagnostics["date"] == signal_date] \
         if not signal.diagnostics.empty else pd.DataFrame()
@@ -535,11 +550,10 @@ with tab3:
             st.subheader(f"最新目标配置（信号日 {signal_date.date()}）")
             st.caption("周期末确认信号，下一交易日收盘评估调仓；是否成交以交易流水为准。")
         st.dataframe(show, width="stretch", hide_index=True)
-        def_w = hold.loc[hold["ticker"].isin(cfg.DEFENSIVE_ASSETS), "weight"].sum()
-        risk_w = hold["weight"].sum() - def_w
-        cash_w = max(0.0, 1.0 - hold["weight"].sum())
+        risk_w, bond_w, gold_w, cash_w = split_weights(hold.set_index("ticker")["weight"])
         st.markdown(f'<div class="card">侧栏账户规模 ${capital:,.0f} · '
-                    f'<b>风险资产 {fmt_pct(risk_w)}</b> · <b>防御资产 {fmt_pct(def_w)}</b> · '
+                    f'<b>风险资产 {fmt_pct(risk_w)}</b> · <b>短债/债券 {fmt_pct(bond_w)}</b> · '
+                    f'<b>黄金 {fmt_pct(gold_w)}</b> · '
                     f'<b>现金 {fmt_pct(cash_w)}</b>。<br/><span class="note">'
                     f'目标金额与参考股数按侧栏账户规模折算（参考股数用最新收盘价），均未预扣交易成本，也非实际持仓；'
                     f'回测与此处金额试算共用同一口径。'
@@ -568,13 +582,11 @@ with tab3:
             ph = ph.merge(pdiag[["ticker"] + num_cols], on="ticker", how="left")
     pshow = format_show(ph, {**ren, "price": "信号日收盘价"}) \
         if "price" in ph.columns else format_show(ph, ren)
-    p_def = ph.loc[ph["ticker"].isin(cfg.DEFENSIVE_ASSETS), "weight"].sum()
-    p_risk = ph["weight"].sum() - p_def
-    p_cash = max(0., 1. - ph["weight"].sum())
+    p_risk, p_bond, p_gold, p_cash = split_weights(ph.set_index("ticker")["weight"])
     with hc2:
         st.dataframe(pshow, width="stretch", hide_index=True)
         st.markdown(f'<div class="card"><b>{picked.date()} 目标</b> · '
-                    f'风险资产 {fmt_pct(p_risk)} · 防御资产 {fmt_pct(p_def)} · 现金 {fmt_pct(p_cash)}'
+                    f'风险资产 {fmt_pct(p_risk)} · 短债/债券 {fmt_pct(p_bond)} · 黄金 {fmt_pct(p_gold)} · 现金 {fmt_pct(p_cash)}'
                     f'<br/><span class="note">金额与参考股数按该日收盘价折算，未预扣交易成本；'
                     f'是否成交以「最近成交 / 全部交易流水」为准。</span></div>', unsafe_allow_html=True)
     with st.expander("全部调仓日一览（按信号日倒序）"):
@@ -696,7 +708,7 @@ with tab5:
         """)
     st.subheader("股票池明细")
     st.dataframe(uni.rename(columns={"ticker": "代码", "company": "名称", "sector": "行业/分类",
-                                     "asset_type": "类型", "group": "分组", "defensive": "防御资产",
+                                     "asset_type": "类型", "group": "分组", "defensive": "短债/债券",
                                      "held": "当前持仓"}),
                  width="stretch", hide_index=True, height=360)
     if cfg.LATEST_REPORT.exists():
@@ -749,7 +761,8 @@ PARAM_LABELS = {
     "market_asset": "判断市场状态的标的", "core_ma": "核心腿均线（交易日）",
     "vol_window": "波动预算窗口（交易日）", "momentum_vol_window": "动量腿波动窗口（交易日）",
     "target_vol": "目标年化波动", "risk_months": "满额暴露的月份",
-    "off_season_exposure": "淡季（6–9 月）暴露倍数", "gold_share": "防御仓中 GLDM 的比例",
+    "off_season_exposure": "淡季（6–9 月）暴露倍数", "gold_share": "余款中 GLDM 的比例",
+    "gold_ma": "黄金趋势均线（交易日；GLDM 未站上则黄金转 SGOV，0=关闭）",
     "fee_per_order": "每笔固定手续费 (USD)", "slippage": "单边滑点（小数）",
     "basket": "动量候选篮子", "gold_asset": "防御仓中的黄金标的",
     "vol_estimator": "波动估计方式（roll 普通 / down 下行）",
@@ -774,24 +787,24 @@ STRATEGY_GUIDES = {
         "notes": "行业集中度高，收益依赖成长股行情；band=0，检查日只要目标变化就成交。核心腿始终承担纳指风险。",
     },
     "vol_target_alpha": {
-        "intro": "核心腿与动量腿按市场状态混合，叠加日历暴露、8.5% 波动预算与含黄金的防御仓。",
+        "intro": "核心腿与动量腿按市场状态混合，叠加日历暴露、8.5% 波动预算与带均线过滤的黄金配置。",
         "steps": [
             "**核心腿**：QQQ 占 60%、科技腿占 40%。QQQ 在 100 日均线上且历史 ≥ 252 日，60% 给 QQQ，否则给 SGOV；科技腿从 SMH/SOXX/VGT/XLK/IGV 按 63 日动量选最强 1 只（价 > 100 日均线、动量 > 0、历史 ≥ 252 日、126 日年化波动 ≤ 75%），按 `1/vol` 归一化，无合格转 SGOV。",
-            "**动量腿**：从 19 只风险资产（QQQ/SPY/RSP/AVUV/IWM/VTI/VXUS、5 只科技、XLV/XLF/XLE/XLI、VNQ/EWY/EWJ；已移出 GLD/GLDM，黄金改由防御仓承接）按 63 日动量选最强 1 只；筛选同上但波动用 63 日窗口，权重上限 60%，留任缓冲 1.5；余款与无合格时都转 SGOV。",
+            "**动量腿**：从 19 只风险资产（QQQ/SPY/RSP/AVUV/IWM/VTI/VXUS、5 只科技、XLV/XLF/XLE/XLI、VNQ/EWY/EWJ；已移出 GLD/GLDM，黄金只在余款中配置）按 63 日动量选最强 1 只；筛选同上但波动用 63 日窗口，权重上限 60%，留任缓冲 1.5；余款与无合格时都转 SGOV。",
             "**状态混合**：QQQ 在 100 日均线上且 252 日动量 > 0 时，核心腿占 25%、动量腿 75%；否则核心腿占 95%、动量腿 5%。",
             "**日历**：信号日在 10、11、12、1、2、3、4、5 月满额暴露；6–9 月把整组权重乘 0.60。",
             "**波动预算**：把上述目标按日展开（前一日权重 × 当日收益）算组合收益，取 126 日滚动标准差 × √252 得已实现波动；`暴露 = min(1, 0.085 / 已实现波动)`，各权重乘该暴露。",
-            "**防御仓**：剩余现金（含已有 SGOV）按 70% SGOV + 30% GLDM 分配；最后由成交引擎按 10 个百分点阈值决定是否真的调仓。",
+            "**余款配置**：剩余现金（含已有 SGOV）按 70% SGOV + 30% GLDM 分配；GLDM 未站上 100 日均线时，黄金部分全部转入 SGOV；最后由成交引擎按 10 个百分点阈值决定是否真的调仓。",
         ],
         "params": ["rebalance_freq", "rebalance_band", "core_weight", "alpha_on", "alpha_off",
                    "state_ma", "state_momentum", "market_asset", "momentum_lookback",
                    "vol_window", "momentum_vol_window", "target_vol", "risk_months",
-                   "off_season_exposure", "gold_share", "min_history", "max_ann_vol",
+                   "off_season_exposure", "gold_share", "gold_ma", "min_history", "max_ann_vol",
                    "max_weight", "buffer_mult"],
-        "notes": "2026-12 把动量篮子中的 GLD/GLDM 移出、加入 EWJ（与增强策略一致，共 19 只），黄金改由防御仓承接：默认窗口（每月入金 $1000）年化由 24.67% / -8.16% 提升到 26.15% / -7.39%、Sharpe 2.13、Calmar 3.54、187 笔；费用加倍 25.24% / -7.46%，双周 23.69% / -8.13%，22 年长历史 9.59% / -23.77%（回撤比原篮子浅 2.5pp、年化低 0.73pp）。EWJ 在近五年从未被实际选中，提升来自移出黄金。日历与状态开关有样本内拟合风险；目标波动是仓位缩放依据，不是亏损上限。默认月度检查，10 个百分点阈值会跳过小幅漂移。",
+        "notes": "默认窗口（2023-01-03 至 2026-12-31，每月入金 $1000）年化 27.28%、最大回撤 -6.68%、Sharpe 2.33、Calmar 4.09、177 笔；费用加倍 26.31% / -6.74%，双周 24.16% / -8.13%，22 年长历史 9.22% / -22.68%。黄金趋势过滤是看到 2026 年黄金下跌后才加的，近四年的改善带事后成分；22 年里它让回撤由 -23.77% 略收窄到 -22.68%、年化由 9.59% 降到 9.22%，作用是控制风险而非提高收益。黄金的波动与回撤接近股票，不算防御资产。日历与状态开关有样本内拟合风险；目标波动是仓位缩放依据，不是亏损上限。默认月度检查，10 个百分点阈值会跳过小幅漂移。",
     },
     "adaptive_growth": {
-        "intro": "控波族的中等暴露版本：状态自适应混合 + 日历暴露 + 下行波动预算 + 半仓黄金防御，"
+        "intro": "控波族的中等暴露版本：状态自适应混合 + 日历暴露 + 下行波动预算 + 带均线过滤的黄金配置，"
                  "15% 回撤约束只作用于最近五年，按「每月入金 $1000 + 兼顾抗过拟合」口径选出。",
         "steps": [
             "**核心腿**：QQQ 占 60%、科技腿占 40%。QQQ 在 100 日均线上且历史 ≥ 252 日，60% 给 QQQ，否则给 SGOV；科技腿从 SMH/SOXX/VGT/XLK/IGV 按 63 日动量选最强 1 只（价 > 100 日均线、动量 > 0、历史 ≥ 252 日、126 日年化波动 ≤ 75%），按 `1/vol` 归一化，无合格转 SGOV。",
@@ -800,15 +813,15 @@ STRATEGY_GUIDES = {
             "**日历**：信号日在 10、11、12、1、2、3、4、5 月满额暴露；6–9 月把整组权重乘 0.70。",
             "**下行波动预算**：把上述目标按日展开（前一日权重 × 当日收益）算组合收益，只取负收益部分，分别算 126 日与 21 日 `√(下行收益平方均值 × 252) × √2`，按 25% / 75% 加权得已实现下行波动；`暴露 = min(1, 0.12 / 下行波动)`，各权重乘该暴露。上涨波动不压仓位。",
             "**目标迟滞**：若本期目标权重相对上期目标的最大变化不足 6 个百分点，则整组沿用上期目标，避免小幅抖动触发调仓；只用已生成的当期与上期目标，不含未来数据。",
-            "**防御仓**：剩余现金（含已有 SGOV）按 50% SGOV + 50% GLDM 分配；最后由成交引擎按 3 个百分点阈值决定是否真的调仓。",
+            "**余款配置**：剩余现金（含已有 SGOV）按 50% SGOV + 50% GLDM 分配；GLDM 未站上 100 日均线时，黄金部分全部转入 SGOV（在目标迟滞之后执行）；最后由成交引擎按 3 个百分点阈值决定是否真的调仓。",
         ],
         "params": ["rebalance_freq", "rebalance_band", "core_weight", "alpha_on", "alpha_off",
                    "state_ma", "state_momentum", "market_asset", "momentum_lookback",
                    "vol_window", "momentum_vol_window", "target_vol", "vol_estimator",
                    "short_window", "short_weight", "target_hold", "risk_months",
-                   "off_season_exposure", "gold_share", "min_history", "max_ann_vol",
+                   "off_season_exposure", "gold_share", "gold_ma", "min_history", "max_ann_vol",
                    "max_weight", "buffer_mult"],
-        "notes": "15% 回撤约束只要求最近五年（2021-12-27 起）。当前默认参数按「收益 + 抗过拟合」折中选取：目标波动由 16% 降到 12%、防御仓黄金由 60% 降到 50%，保留 6 个百分点的目标迟滞与 75% 的下行波动短窗权重。默认窗口（2022-12-27 起、每月入金 $1000）年化 46.53%、最大回撤 -10.63%、期末 $275,810、Sharpe 2.32、Calmar 4.38、161 笔；最近五年全窗口 36.12% / -10.65%，无入金 46.57% / -10.64%，费用加倍 44.74% / -10.79%，双周 36.97% / -10.95%，2023–2026 各起点与滚动 1 年最差回撤 -10.63%。30 组参数邻域（目标波动 0.10–0.14 × 黄金 0.45–0.55 × 短窗权重 0.6/0.75）年化 39.86%–50.48%、回撤 -9.66% ~ -11.87%，是平滑高原而非尖峰；22 年长历史 13.77% / -31.58%（不受本约束覆盖），比高暴露版 -36.25% 浅。牛市不开核心腿使策略更依赖动量腿，样本内拟合风险仍在，下行波动预算不是亏损上限。",
+        "notes": "15% 回撤约束只要求最近五年。默认窗口（2023-01-03 至 2026-12-31，每月入金 $1000）年化 47.67%、最大回撤 -10.64%、期末 $282,342、Sharpe 2.45、Calmar 4.48、156 笔；最近五年全窗口 36.53% / -10.63%，费用加倍 45.79% / -10.79%，双周 38.09% / -10.95%，22 年长历史 13.59% / -31.06%（不受本约束覆盖）。黄金趋势过滤是看到 2026 年黄金下跌后才加的，近四年的改善带事后成分；22 年里它让回撤由 -31.58% 略收窄到 -31.06%、年化由 13.77% 降到 13.59%，作用是控制风险而非提高收益。黄金的波动与回撤接近股票，不算防御资产。牛市不开核心腿使策略更依赖动量腿，参数多在近几年行情上选出，样本内拟合风险仍在；下行波动预算不是亏损上限。",
     },
 }
 

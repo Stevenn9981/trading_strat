@@ -224,6 +224,24 @@ def apply_regime(
     return w
 
 
+def apply_gold_trend(weights: pd.DataFrame, prices: pd.DataFrame, window: int,
+                     defensive: str, gold: str = "GLDM") -> pd.DataFrame:
+    """黄金趋势过滤：信号日黄金未站上 window 日均线时，黄金权重全部转入 defensive。
+
+    放在目标迟滞之后执行，避免迟滞把已跌破均线的黄金仓位继续保留。
+    均线历史不足 window 的一半时视为未站上；window <= 0 表示关闭。
+    """
+    if window <= 0 or gold not in prices.columns:
+        return weights
+    px = prices[gold]
+    above = px > px.rolling(window, min_periods=max(1, window // 2)).mean()
+    off = ~above.reindex(weights.index).fillna(False).astype(bool)
+    out = weights.copy()
+    out.loc[off, defensive] += out.loc[off, gold]
+    out.loc[off, gold] = 0.
+    return out
+
+
 def finalize(rows: Dict[pd.Timestamp, pd.Series], diag: List[pd.DataFrame],
              columns: List[str]) -> SignalResult:
     weights = pd.DataFrame(rows).T.reindex(index=sorted(rows), columns=columns).fillna(0.0)

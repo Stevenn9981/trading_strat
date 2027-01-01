@@ -1,15 +1,13 @@
 """状态自适应混合增强：控波族 + 下行波动预算 + 目标迟滞版本。
 
 规则与 `vol_target_alpha` 一致，差别在默认参数、波动估计器和动量篮子：
-- 目标波动 12%、牛市核心腿占比 0（全交动量腿）、淡季暴露 70%、防御仓黄金 50%；
+- 目标波动 12%、牛市核心腿占比 0（全交动量腿）、淡季暴露 70%、余款一半配黄金；
+- GLDM 未站上 100 日均线时，黄金部分全部转入 SGOV（在目标迟滞之后执行）；
 - 下行波动估计用 126 日与 21 日按 25/75 加权，上涨波动不压仓位；
   目标权重变化不足 6 个百分点时沿用上期目标；
-- 动量篮子 19 只：移出 GLD/GLDM，加入新入池的 EWJ（日本）。
+- 动量篮子 19 只：移出 GLD/GLDM，加入 EWJ（日本）。
 
-2026-12 按「15% 回撤只约束近五年 + 抗过拟合」选出的降暴露配置。官网默认窗口
-（2022-12-27 起，每月入金 $1000）：年化 46.53%、最大回撤 -10.63%、期末 $275,810、
-Sharpe 2.32、Calmar 4.38、161 笔；最近五年全窗口 36.12% / -10.65%，
-费用加倍 44.74% / -10.79%，双周 36.97% / -10.95%；22 年长历史 13.77% / -31.58%。
+绩效数字见注册表 `strategies/__init__.py` 与 README。
 """
 from __future__ import annotations
 
@@ -17,7 +15,7 @@ import numpy as np
 import pandas as pd
 
 import config as cfg
-from .base import Context, SignalResult, finalize
+from .base import Context, SignalResult, apply_gold_trend, finalize
 
 KEY = "adaptive_growth"
 TECH = ["SMH", "SOXX", "VGT", "XLK", "IGV"]
@@ -47,6 +45,7 @@ DEFAULTS = {
     "risk_months": (10, 11, 12, 1, 2, 3, 4, 5),
     "off_season_exposure": 0.70,
     "gold_share": 0.50,
+    "gold_ma": 100,          # GLDM 未站上该均线时黄金转 SGOV；0 = 关闭
     "defensive_asset": cfg.CASH_PROXY,
     "max_weight": 0.60,
     "max_ann_vol": 0.75,
@@ -179,5 +178,7 @@ def generate(ctx: Context) -> SignalResult:
                 row = prev.copy()
             held[d] = row
             prev = row
-        return finalize(held, [], columns)
-    return finalize(rows, [], columns)
+        rows = held
+    sig = finalize(rows, [], columns)
+    return SignalResult(apply_gold_trend(sig.weights, prices, int(p["gold_ma"]), defensive),
+                        sig.diagnostics)

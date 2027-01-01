@@ -2,13 +2,14 @@
 
 结构（只用截至信号日 T 的行情，T+1 收盘成交）：
 1. 核心腿：QQQ 60% + 科技动量卫星 40%，QQQ 跌破 100 日均线时核心转 SGOV。
-2. 动量腿：在 19 只风险资产（含 EWJ，移出 GLD/GLDM；黄金改由防御仓承接）中
+2. 动量腿：在 19 只风险资产（含 EWJ，移出 GLD/GLDM；黄金只在余款中配置）中
    选 63 日动量最强 1 只，要求价在 100 日均线上、动量为正、历史满 252 日
    且年化波动不超 75%；留任缓冲降低换手。
 3. 状态混合：QQQ 在 100 日均线上且 252 日动量为正时核心腿占 25%（牛市偏动量），
    否则占 95%（熊市偏核心）。
 4. 日历：10 月至次年 5 月满额暴露，6–9 月只保留 60% 暴露。
 5. 以过去 126 日组合波动把仓位缩放到 8.5% 目标波动，余款 70% SGOV + 30% GLDM；
+   GLDM 未站上 100 日均线时，黄金部分全部转入 SGOV；
    10 个百分点的调仓阈值由成交引擎执行。
 
 本实现沿用原 key 以兼容日报、界面和模拟盘配置；旧实现已从仓库删除，
@@ -20,7 +21,7 @@ import numpy as np
 import pandas as pd
 
 import config as cfg
-from .base import Context, SignalResult, finalize
+from .base import Context, SignalResult, apply_gold_trend, finalize
 
 KEY = "vol_target_alpha"
 TECH = ["SMH", "SOXX", "VGT", "XLK", "IGV"]
@@ -44,7 +45,8 @@ DEFAULTS = {
     "target_vol": 0.085,
     "risk_months": (10, 11, 12, 1, 2, 3, 4, 5),
     "off_season_exposure": 0.60,
-    "gold_share": 0.30,          # 防御仓中 GLDM 的比例
+    "gold_share": 0.30,          # 余款中 GLDM 的比例
+    "gold_ma": 100,              # GLDM 未站上该均线时黄金转 SGOV；0 = 关闭
     "defensive_asset": cfg.CASH_PROXY,
     "max_weight": 0.60,
     "max_ann_vol": 0.75,
@@ -158,4 +160,6 @@ def generate(ctx: Context) -> SignalResult:
         w[defensive] = cash * (1 - float(p["gold_share"]))
         w["GLDM"] = w.get("GLDM", 0.) + cash * float(p["gold_share"])
         rows[d] = w
-    return finalize(rows, [], columns)
+    sig = finalize(rows, [], columns)
+    return SignalResult(apply_gold_trend(sig.weights, prices, int(p["gold_ma"]), defensive),
+                        sig.diagnostics)

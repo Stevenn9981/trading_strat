@@ -38,7 +38,7 @@ class ExecutionTests(unittest.TestCase):
         px = pd.DataFrame(10., index=dates, columns=['QQQ', 'SGOV', 'GLDM'])
         panel = Panel(px, px, px * 0)
         conf = dict(strategy_key='adaptive_growth', rebalance_freq='ME', initial_capital=1000.,
-                    initial_mode='cash', overrides={'slippage': 0.})
+                    initial_mode='cash', overrides={'slippage': 0., 'gold_ma': 0})
         full, _ = engine.replay(conf, str(dates[0].date()), panel=panel)
         incremental = engine.create_state(conf, panel, start_date=str(dates[0].date()))
         for d in dates[1:]:
@@ -228,6 +228,31 @@ class EndDateTests(unittest.TestCase):
         short, short_nav = engine.replay(richer, str(dates[0].date()),
                                          end_date=str(dates[30].date()), panel=panel)
         self.assertEqual(short['nav_history'], with_flow['nav_history'][:len(short_nav)])
+
+
+class GoldTrendTests(unittest.TestCase):
+    def setUp(self):
+        self.dates = pd.bdate_range('2024-01-01', periods=160)
+        up = np.linspace(10., 20., 120)
+        self.px = pd.DataFrame({'GLDM': np.r_[up, np.linspace(19., 10., 40)], 'SGOV': 100.},
+                               index=self.dates)
+
+    def test_gold_moves_to_sgov_only_below_average(self):
+        from strategies.base import apply_gold_trend
+        idx = self.dates[[20, 110, 159]]  # 均线历史不足 / 上涨 / 跌破
+        w = pd.DataFrame({'GLDM': .3, 'SGOV': .6, 'XLV': .1}, index=idx)
+        out = apply_gold_trend(w, self.px, 100, 'SGOV')
+        np.testing.assert_allclose(out['GLDM'], [0., .3, 0.])
+        np.testing.assert_allclose(out['SGOV'], [.9, .6, .9])
+        np.testing.assert_allclose(out.sum(axis=1), w.sum(axis=1))
+        pd.testing.assert_frame_equal(apply_gold_trend(w, self.px, 0, 'SGOV'), w)
+
+    def test_filter_uses_no_future_prices(self):
+        from strategies.base import apply_gold_trend
+        d = self.dates[[110]]
+        w = pd.DataFrame({'GLDM': .5, 'SGOV': .5}, index=d)
+        pd.testing.assert_frame_equal(apply_gold_trend(w, self.px, 100, 'SGOV'),
+                                      apply_gold_trend(w, self.px.loc[:d[0]], 100, 'SGOV'))
 
 
 if __name__ == '__main__':
