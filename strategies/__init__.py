@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from typing import Dict, List
 
-from . import adaptive_growth, qqq_sector_alpha, vol_target_alpha
+from . import adaptive_growth, vol_target_alpha
 from .base import Context, SignalResult, StrategySpec, rebalance_dates
 
 SPECS: Dict[str, StrategySpec] = {
@@ -32,14 +32,6 @@ SPECS: Dict[str, StrategySpec] = {
                   "黄金趋势过滤是看到 2026 年黄金下跌后才加的，近四年的改善带事后成分；22 年里它让回撤由 -23.77% 略收窄到 -22.68%、年化由 9.59% 降到 9.22%，作用是控制风险而非提高收益。"
                   "日历规则有样本内拟合风险，目标波动也不是亏损上限。",
         defaults=vol_target_alpha.DEFAULTS, func=vol_target_alpha.generate,
-    ),
-    qqq_sector_alpha.KEY: StrategySpec(
-        key=qqq_sector_alpha.KEY,
-        name="QQQ 核心 + 科技动量卫星", badge="进攻", risk="中高",
-        summary="核心固定 QQQ 60%，40% 卫星按 63 日动量在五只科技 ETF 中选一只；"
-                "若无标的通过动量、均线和波动筛选，卫星转 SGOV。",
-        rationale="保留科技上涨时的参与度，但核心不择时，行业集中风险最高。",
-        defaults=qqq_sector_alpha.DEFAULTS, func=qqq_sector_alpha.generate,
     ),
 }
 

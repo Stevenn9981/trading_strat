@@ -2,7 +2,7 @@
 
 用法：
     python3 paper_update.py                      # 更新行情 + 推进模拟盘到最新数据日
-    python3 paper_update.py --strategy qqq_sector_alpha --freq ME --reset
+    python3 paper_update.py --strategy adaptive_growth --freq ME --reset
     python3 paper_update.py --replay-from 2024-01-02   # 历史回放：从该日按策略做到今天
     python3 paper_update.py --replay-from 2024-01-02 --replay-to 2025-06-30
 """

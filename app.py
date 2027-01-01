@@ -308,26 +308,6 @@ with st.sidebar:
         benchmark = st.selectbox("基准", benchmarks, index=benchmarks.index(d["benchmark"]) if d["benchmark"] in benchmarks else 0)
 
     p = dict(d)
-    if "satellite_basket" in d:
-        with st.expander("选股参数"):
-            p["top_n"] = st.slider("卫星持仓数", 1, len(d["satellite_basket"]), int(d["top_n"]))
-            p["momentum_lookback"] = st.slider("动量回看 (交易日)", 21, 252, int(d["momentum_lookback"]), 21)
-            p["vol_lookback"] = st.slider("波动率窗口", 21, 126, int(d["vol_lookback"]), 21)
-            p["ma_window"] = st.slider("QQQ 择时均线", 50, 250, int(d["ma_window"]), 10)
-            methods = {"inverse_vol": "逆波动率", "risk_parity": "风险平价", "equal": "等权"}
-            p["weighting"] = st.selectbox("加权方式", list(methods), index=list(methods).index(d["weighting"]),
-                                          format_func=methods.get)
-            p["max_weight"] = st.slider("单标的上限", 0.10, 0.70, float(d["max_weight"]), 0.05)
-            p["max_ann_vol"] = st.slider("年化波动上限", 0.30, 1.20, float(d["max_ann_vol"]), 0.05)
-            if "target_vol" in d:
-                p["target_vol"] = st.slider("目标年化波动", 0.08, 0.30, float(d["target_vol"]), 0.01,
-                                            help="目标越高，通常保留的风险资产越多；调节后请比较扣费后的收益和回撤。")
-            p["buffer_mult"] = st.slider("持仓缓冲系数", 1.0, 2.5, float(d["buffer_mult"]), 0.1)
-            p["regime_filter"] = st.checkbox("QQQ 跌破均线时降仓", bool(d["regime_filter"]))
-            p["exposure_floor"] = st.slider("弱市保留仓位", 0.0, 1.0, float(d["exposure_floor"]), 0.05)
-            p["defensive_asset"] = st.selectbox("短债/债券标的", cfg.DEFENSIVE_ASSETS,
-                                                index=cfg.DEFENSIVE_ASSETS.index(d["defensive_asset"]))
-
     with st.expander("成本与口径"):
         p["fee_per_order"] = st.number_input("每笔固定手续费 (USD)", min_value=0.0,
                                              value=float(d["fee_per_order"]), step=0.50)
@@ -771,21 +751,6 @@ PARAM_LABELS = {
 }
 
 STRATEGY_GUIDES = {
-    "qqq_sector_alpha": {
-        "intro": "固定 60% QQQ 核心 + 40% 单只科技动量卫星，核心不择时、不降仓。",
-        "steps": [
-            "篮子为 SMH/SOXX/VGT/XLK/IGV；用复权收盘价算 63 日动量 `P_T / P_(T-63) − 1`、100 日均线、63 日年化波动（日收益滚动标准差 × √252）、历史有效天数。",
-            "合格条件（同时满足）：收盘价 > 100 日均线、63 日动量 > 0、历史 ≥ 252 日、年化波动 ≤ 60%。",
-            "合格者按 63 日动量降序取第 1 名（`top_n=1`，`buffer_mult=1` 无留任缓冲）；一只都不合格时，卫星 40% 全部转 SGOV。",
-            "权重：QQQ 固定 `1 − satellite_weight` = 60%；卫星 40% 按逆波动率 `1/vol` 归一化分配（单标的上限 60%），只选 1 只时即全额给它。",
-            "可选开关（默认关）：`regime_filter` 打开后，QQQ 跌破 200 日均线时把风险仓位乘 50%，余下转 SGOV。",
-        ],
-        "params": ["rebalance_freq", "rebalance_band", "core_asset", "satellite_weight",
-                   "satellite_basket", "momentum_lookback", "satellite_ma", "vol_lookback",
-                   "min_history", "max_ann_vol", "top_n", "weighting", "max_weight",
-                   "regime_filter", "ma_window", "exposure_floor"],
-        "notes": "行业集中度高，收益依赖成长股行情；band=0，检查日只要目标变化就成交。核心腿始终承担纳指风险。",
-    },
     "vol_target_alpha": {
         "intro": "核心腿与动量腿按市场状态混合，叠加日历暴露、8.5% 波动预算与带均线过滤的黄金配置。",
         "steps": [
