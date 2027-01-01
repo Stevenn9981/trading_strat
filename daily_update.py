@@ -42,6 +42,7 @@ def backtest_report(panel: store.Panel) -> dict:
             "strategy_execution": "新增资金先入现金，仅在原策略调仓成交日按规则交易。",
             "benchmark_execution": "基准获得相同入金，在入金日收盘按买入持有规则增持并计入成交成本。",
             "performance": "收益率、回撤等基于剔除外部入金的净值；账户期末资产包括入金。",
+            "shares": "策略按未复权收盘价以整数股成交，分红记入现金；基准为碎股、分红再投。",
             "holdings": "holdings 是最新目标，按 holdings_reference_capital（初始本金，美元）折算，不是实际成交持仓。",
         },
         **{section: {} for section in REPORT_SCENARIOS},

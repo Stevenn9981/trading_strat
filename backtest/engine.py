@@ -1,4 +1,4 @@
-"""T 日收盘后生成信号，T+1 收盘成交；两次成交间随复权市值漂移。
+"""T 日收盘后生成信号，T+1 收盘成交；按未复权收盘价以整数股成交，分红记入现金。
 
 区间首日从现金开始，仅可使用此前已知的最新信号建仓。每笔实际成交
 按成交额扣滑点和比例佣金，另扣固定费用。现金不计息，期末不强平。
@@ -13,7 +13,7 @@ import pandas as pd
 
 import config as cfg
 from data.store import Panel
-from execution import rebalance
+from execution import cash_dividends, rebalance, rebalance_shares
 from strategies.base import SignalResult
 from .metrics import compute_metrics
 
@@ -101,9 +101,13 @@ def run_backtest(
     flows = np.r_[0.0, (months[1:] != months[:-1]) * contribution]
     pre_flow = np.empty(len(idx))
     quotes = prices.to_numpy(dtype=float)
-    tradable = np.isfinite(quotes) & (quotes > 0)
-    marks = prices.where(tradable).ffill()
-    factors = marks.pct_change(fill_method=None).fillna(0.0).to_numpy() + 1.0
+    closes = panel.close.reindex(index=idx, columns=symbols)
+    raw = closes.to_numpy(dtype=float)
+    tradable = np.isfinite(quotes) & (quotes > 0) & np.isfinite(raw) & (raw > 0)
+    marks = prices.where(tradable).ffill()  # 复权价只用于买入持有基准（分红再投）
+    closes = closes.where(tradable)
+    dividends = cash_dividends(marks, closes.ffill()).to_numpy()
+    px = closes.ffill().fillna(0.0).to_numpy()
 
     signals = signal.weights.reindex(columns=symbols).fillna(0.0).copy()
     signals.index = pd.DatetimeIndex(signals.index)
@@ -119,13 +123,16 @@ def run_backtest(
     if not prior.empty:
         orders[0] = prior.iloc[0].to_numpy()
 
-    held, cash = np.zeros(len(symbols)), capital
+    shares, cash, dividend_total = np.zeros(len(symbols)), capital, 0.0
     values = np.empty(len(idx))
     actual = np.empty((len(idx), len(symbols)))
     turnover = np.zeros(len(idx))
     records = []
     for i, date in enumerate(idx):
-        held *= factors[i]
+        received = float(shares @ dividends[i])
+        dividend_total += received
+        cash = max(0.0, cash + received)
+        held = shares * px[i]
         pre_flow[i] = held.sum() + cash
         cash += flows[i]
         before = pre_flow[i] + flows[i]
@@ -133,13 +140,18 @@ def run_backtest(
         # 现有持仓或目标持仓中有标的缺报价时，不用前值成交，整次跳过。
         if w is not None and before > 0 and tradable[i, (held > 0) | (w > 0)].all():
             old_weights = held / before
-            held, cash, delta = rebalance(held, cash, w, band=band, **costs)
+            act = (shares > 0) | (w > 0)
+            order = np.zeros(len(symbols))
+            shares[act], cash, order[act] = rebalance_shares(
+                shares[act], px[i][act], cash, w[act], band=band, **costs)
+            held, delta = shares * px[i], order * px[i]
             after = held.sum() + cash
             turnover[i] = np.abs(delta).sum() / before
             for j in np.flatnonzero(delta):
                 amount = delta[j]
                 old, new = old_weights[j], held[j] / after if after > 0 else 0.0
-                records.append((date.date(), symbols[j], old, new, new - old, amount,
+                records.append((date.date(), symbols[j], abs(order[j]), px[i, j],
+                                old, new, new - old, amount,
                                 fixed, abs(amount) * slip, abs(amount) * commission))
         values[i] = held.sum() + cash
         actual[i] = held / values[i] if values[i] > 0 else 0.0
@@ -163,7 +175,7 @@ def run_backtest(
     eff = pd.DataFrame(actual, index=idx, columns=symbols)
     turn = pd.Series(turnover, index=idx)
     trades = pd.DataFrame.from_records(records, columns=[
-        "date", "ticker", "old_weight", "new_weight", "change", "amount",
+        "date", "ticker", "shares", "price", "old_weight", "new_weight", "change", "amount",
         "fee_usd", "slippage_usd", "proportional_fee_usd",
     ])
     metrics = compute_metrics(twr, b_twr, net, turn, eff, float(p["risk_free"]))
@@ -174,6 +186,7 @@ def run_backtest(
     invested = capital + deposits
     metrics.update(start=str(idx[0].date()), trade_count=len(trades), fixed_fees_usd=fixed_total,
                    slippage_usd=slip_total, proportional_fee_usd=prop_total,
+                   dividends_usd=dividend_total,
                    transaction_cost_usd=fixed_total + slip_total + prop_total,
                    contribution_count=int(np.count_nonzero(flows)), contributions_usd=deposits,
                    total_invested_usd=invested, final_value=float(values[-1]),
@@ -197,7 +210,7 @@ def run_backtest(
 
 
 def current_holdings(result: BacktestResult, panel: Panel, capital: Optional[float] = None) -> pd.DataFrame:
-    """截至回测结束的最新目标（非成交持仓），用给定资金和当日未复权价折算。"""
+    """截至回测结束的最新目标（非成交持仓），用给定资金和当日未复权价折算，股数向下取整。"""
     cap = float(result.params["initial_capital"] if capital is None else capital)
     if not np.isfinite(cap) or cap < 0:
         raise ValueError("建议持仓的参考资金必须为非负有限数")
@@ -207,5 +220,5 @@ def current_holdings(result: BacktestResult, panel: Panel, capital: Optional[flo
     out = w.rename_axis("ticker").to_frame("weight")
     out["amount"] = w * cap
     out["price"] = panel.close.reindex(index=[date], columns=w.index).iloc[0]
-    out["shares"] = (out["amount"] / out["price"].where(out["price"] > 0)).round(2)
+    out["shares"] = np.floor(out["amount"] / out["price"].where(out["price"] > 0) + 1e-9)
     return out.reset_index()

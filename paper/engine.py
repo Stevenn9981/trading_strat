@@ -2,7 +2,7 @@
 
 与回测的区别：回测是历史区间的净值模拟；模拟盘是从某一天（默认最新数据日）
 开始建立真实账簿（份额、现金、交易流水、成本），之后每来一天新行情就推进一天，
-调仓周期最后一个交易日收盘出信号，下一交易日收盘成交，两次成交间份额不变。
+调仓周期最后一个交易日收盘出信号，下一交易日收盘成交，只按整数股成交，两次成交间股数不变，分红记入现金。
 QQQ 对照沿用账簿的无费买入持有基准，不从基准收益扣除建仓成本。
 
 另外提供 replay()：用同一引擎从任意历史日期推进到今天，用于立刻看到
@@ -18,7 +18,7 @@ import pandas as pd
 import config as cfg
 from data import store as data_store, universe
 from data.store import Panel
-from execution import rebalance
+from execution import cash_dividends, rebalance_shares
 from runner import default_params
 from strategies import SPECS, run_strategy
 from strategies.base import Context, rebalance_dates
@@ -40,9 +40,10 @@ def signal_weights(panel: Panel, conf: Dict) -> pd.DataFrame:
 
 
 def _price(panel: Panel, ticker: str, date: pd.Timestamp) -> float:
-    if ticker not in panel.adj_close.columns:
+    """未复权收盘价；分红另行记入现金。"""
+    if ticker not in panel.close.columns:
         return np.nan
-    v = panel.adj_close[ticker].loc[:date]
+    v = panel.close[ticker].loc[:date]
     v = v.where(np.isfinite(v) & (v > 0)).ffill()
     if not len(v) or not np.isfinite(v.iloc[-1]):
         return np.nan
@@ -74,13 +75,21 @@ def create_state(conf: Dict, panel: Panel, start_date: Optional[str] = None) -> 
         raise ValueError("每月追加金额必须为非负有限数值")
     shares: Dict[str, float] = {}
     cash = capital
+
+    def open_position(ticker: str, weight: float) -> None:
+        """起始持仓同样取整数股，买不满的部分留作现金。"""
+        nonlocal cash
+        px = _price(panel, ticker, start)
+        if np.isfinite(px) and px > 0:
+            n = float(np.floor(capital * weight / px + 1e-9))
+            if n > 0:
+                shares[ticker] = n
+                cash -= n * px
+
     mode = conf.get("initial_mode", "current_holdings")
     if mode == "current_holdings":
         for t, w in cfg.CURRENT_HOLDINGS.items():
-            px = _price(panel, t, start)
-            if np.isfinite(px) and px > 0:
-                shares[t] = capital * float(w) / px
-                cash -= capital * float(w)
+            open_position(t, float(w))
     elif mode == "strategy":
         # 用截至 start 的最近一个「已确认」调仓信号构造起始持仓，只用 <= start 的数据。
         sub = Panel(*(df.loc[:start] for df in (panel.adj_close, panel.close, panel.volume)))
@@ -92,13 +101,9 @@ def create_state(conf: Dict, panel: Panel, start_date: Optional[str] = None) -> 
             for t, w in sig.iloc[-1].items():
                 if not np.isfinite(w) or w <= 0:
                     continue
-                px = _price(panel, str(t), start)
-                if np.isfinite(px) and px > 0:
-                    shares[str(t)] = capital * float(w) / px
-                    cash -= capital * float(w)
+                open_position(str(t), float(w))
     cash = max(float(cash), 0.0)
     base_prices = {t: _price(panel, t, start) for t in shares}
-    base_prices["QQQ"] = _price(panel, "QQQ", start)
 
     state = {
         "strategy_key": conf["strategy_key"],
@@ -114,6 +119,8 @@ def create_state(conf: Dict, panel: Panel, start_date: Optional[str] = None) -> 
         "shares": shares,
         "initial_shares": dict(shares),
         "initial_cash": float(cash),
+        "dividends": 0.0, "hold_dividends": 0.0,
+        "qqq_unit": 1.0,  # QQQ 对照的累计净值（分红再投），逐日连乘，不受复权价重算影响
         "overrides": dict(conf.get("overrides") or {}),
         "base_prices": base_prices,
         "nav_history": [{"date": str(start.date()), "nav": capital, "cash": cash,
@@ -138,23 +145,23 @@ def _trade(state: Dict, prices: pd.Series, weights: pd.Series, date: pd.Timestam
     slippage = float(params.get("slippage", cfg.SLIPPAGE))
     if not np.isfinite([commission, slippage]).all() or min(commission, slippage) < 0:
         raise ValueError("佣金与滑点必须为非负有限数值")
-    post, cash, delta = rebalance(
-        (held[valid] * px).to_numpy(), state["cash"], w[valid].to_numpy(),
+    post, cash, order = rebalance_shares(
+        held[valid].to_numpy(), px.to_numpy(), state["cash"], w[valid].to_numpy(),
         fee_per_order=fee, rate=commission + slippage, band=float(params.get("rebalance_band", 0)),
     )
     cost = 0.0
-    for i in np.flatnonzero(delta):
+    for i in np.flatnonzero(order):
         t, price = px.index[i], float(px.iloc[i])
-        amount = float(delta[i])
+        amount = float(order[i]) * price
         if post[i] == 0:
             shares.pop(t, None)
         else:
-            shares[t] = float(post[i] / price)
+            shares[t] = float(post[i])
         prop, slip = abs(amount) * commission, abs(amount) * slippage
         cost += fee + prop + slip
         state["trades"].append({
             "date": str(date.date()), "signal_date": str(signal_date.date()), "ticker": t,
-            "side": "买入" if amount > 0 else "卖出", "shares": abs(amount) / price,
+            "side": "买入" if amount > 0 else "卖出", "shares": abs(float(order[i])),
             "price": price, "amount": amount, "fee_usd": fee,
             "proportional_fee_usd": prop, "slippage_usd": slip,
         })
@@ -162,9 +169,10 @@ def _trade(state: Dict, prices: pd.Series, weights: pd.Series, date: pd.Timestam
     return cost
 
 
-def step(state: Dict, panel: Panel, date: pd.Timestamp, sig: pd.DataFrame) -> None:
-    """按当天收盘价估值；月首入金后只执行上一交易日的已确认期末信号。"""
-    row = panel.adj_close.loc[date]
+def step(state: Dict, panel: Panel, date: pd.Timestamp, sig: pd.DataFrame,
+         dividends: pd.DataFrame) -> None:
+    """分红入账并按当天收盘价估值；月首入金后只执行上一交易日的已确认期末信号。"""
+    row = panel.close.loc[date]
     cache: Dict[str, float] = {}
 
     def px_of(t: str) -> float:
@@ -180,12 +188,22 @@ def step(state: Dict, panel: Panel, date: pd.Timestamp, sig: pd.DataFrame) -> No
 
     def unit_of(name: str) -> Optional[float]:
         if name == "qqq":
-            px, base = px_of("QQQ"), state["base_prices"]["QQQ"]
-            return px / base if np.isfinite(px) and base > 0 else None
-        return (pv(state["initial_shares"]) + state["initial_cash"]) / state["initial_capital"]
+            return state["qqq_unit"]
+        return (pv(state["initial_shares"]) + state["initial_cash"]
+                + state["hold_dividends"]) / state["initial_capital"]
 
     pos = panel.dates.get_loc(date)
     prev = panel.dates[pos - 1] if pos > 0 else None
+    per_share = dividends.loc[date]
+    received = sum(n * float(per_share.get(t, 0.0)) for t, n in state["shares"].items())
+    state["cash"] = max(0.0, state["cash"] + received)
+    state["dividends"] += received
+    state["hold_dividends"] += sum(n * float(per_share.get(t, 0.0))
+                                   for t, n in state["initial_shares"].items())
+    if prev is not None:
+        growth = panel.adj_close["QQQ"].loc[date] / panel.adj_close["QQQ"].loc[prev]
+        if np.isfinite(growth) and growth > 0:
+            state["qqq_unit"] *= float(growth)
     flow = _monthly_flow(state, date, prev)
     if flow:
         nav_pre = pv(state["shares"]) + state["cash"]
@@ -210,15 +228,8 @@ def step(state: Dict, panel: Panel, date: pd.Timestamp, sig: pd.DataFrame) -> No
             cost = _trade(state, row, sig.loc[prev], date, prev, params)
 
     nav = pv(state["shares"]) + state["cash"]
-    qqq_px = px_of("QQQ")
-    qu, hu = unit_of("qqq"), unit_of("hold")
-    if state["contributions"] > 0 and qu and qu > 0 and hu and hu > 0:
-        qqq_nav, hold_nav = state["qqq_units"] * qu, state["hold_units"] * hu
-    else:
-        qqq_nav = (state["initial_capital"] * qqq_px / state["base_prices"]["QQQ"]
-                   if np.isfinite(qqq_px) and state["base_prices"]["QQQ"] > 0
-                   else state["nav_history"][-1]["qqq"])
-        hold_nav = pv(state["initial_shares"]) + state["initial_cash"]
+    qqq_nav = state["qqq_units"] * unit_of("qqq")
+    hold_nav = state["hold_units"] * unit_of("hold")
     twr = nav / state["units"] * state["initial_capital"]
     qqq_twr = qqq_nav / state["qqq_units"] * state["initial_capital"]
     hold_twr = hold_nav / state["hold_units"] * state["initial_capital"]
@@ -242,8 +253,9 @@ def advance(state: Dict, panel: Panel, end_date: Optional[str] = None,
     dates = panel.dates[panel.dates > pd.Timestamp(state["last_date"])]
     if end_date:
         dates = dates[dates <= pd.Timestamp(end_date)]
+    dividends = cash_dividends(panel.adj_close, panel.close)
     for d in dates:
-        step(state, panel, d, sig)
+        step(state, panel, d, sig, dividends)
     if persist:
         pstore.save_state(state)
     return {"advanced_days": int(len(dates)), "last_date": state["last_date"],
@@ -336,6 +348,7 @@ def summary(state: Dict) -> Dict:
         "net_profit_usd": float(last["nav"]) - float(state["initial_capital"])
                           - float(state.get("contributions", 0)),
         "twr_nav": float(series.iloc[-1]),
+        "dividends_usd": float(state["dividends"]),
     }
 
 

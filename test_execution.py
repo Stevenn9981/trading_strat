@@ -6,7 +6,7 @@ import pandas as pd
 
 from backtest import run_backtest
 from data.store import Panel
-from execution import rebalance
+from execution import cash_dividends, rebalance, rebalance_shares
 from strategies.base import SignalResult
 
 
@@ -119,18 +119,24 @@ class MonthlyContributionTests(unittest.TestCase):
         quotes = {'2023-12-29': 10., '2024-01-02': 20., '2024-01-03': 20.}
         res = self.simulate(quotes, ['2023-12-28', '2023-12-29'], monthly_contribution=500.,
                             fee_per_order=2., commission=.006, slippage=.004)
-        first_buy, second_buy = (1000. - 2.) / 1.01, (500. - 2.) / 1.01
+        first_buy, second_buy = (1000. - 2.) / 1.01, (500. - 2.) / 1.01  # 基准：碎股
         after = 2 * first_buy + second_buy
         day_factor = 2. * after / (2 * first_buy + 500.)
-        for nav in (res.nav, res.benchmark_nav):
-            np.testing.assert_allclose(nav, [1000., first_buy, after, after])
-        for nav in (res.twr_nav, res.benchmark_twr_nav):
-            np.testing.assert_allclose(nav, [1000., first_buy, first_buy * day_factor, first_buy * day_factor])
+        np.testing.assert_allclose(res.benchmark_nav, [1000., first_buy, after, after])
+        np.testing.assert_allclose(res.benchmark_twr_nav, [1000., first_buy, *[first_buy * day_factor] * 2])
+        # 策略：98 股 × $10 = 980，剩现金 8.2；次日 (8.2 + 500 − 2) / 20.2 → 25 股
+        first_buy, second_buy = 980., 500.
+        nav1, before = 988.2, 98 * 20. + 8.2
+        after = before + 500. - 2. - .01 * 500.
+        day_factor = before / nav1 * after / (before + 500.)
+        np.testing.assert_allclose(res.nav, [1000., nav1, after, after])
+        np.testing.assert_allclose(res.twr_nav, [1000., nav1, nav1 * day_factor, nav1 * day_factor])
+        self.assertEqual(list(res.trades.shares), [98., 25.])
         np.testing.assert_allclose(res.trades.amount, [first_buy, second_buy])
         self.assertEqual(list(pd.to_datetime(res.trades.date)), list(pd.to_datetime(list(quotes)[:2])))
         self.assertAlmostEqual(res.daily_returns.loc['2024-01-02'], day_factor - 1.)
         self.assertEqual(res.metrics['benchmark_trade_count'], 2)
-        self.assertAlmostEqual(res.metrics['benchmark_transaction_cost_usd'], 4. + .01 * (first_buy + second_buy))
+        self.assertAlmostEqual(res.metrics['benchmark_transaction_cost_usd'], 4. + .01 * (998. + 498.) / 1.01)
         for key, value in [('fixed_fees_usd', 4.), ('proportional_fee_usd', .006 * (first_buy + second_buy)),
                            ('slippage_usd', .004 * (first_buy + second_buy)), ('net_profit_usd', after - 1500.)]:
             self.assertAlmostEqual(res.metrics[key], value, msg=key)
@@ -142,14 +148,15 @@ class MonthlyContributionTests(unittest.TestCase):
         pd.testing.assert_series_equal(res.nav, default.nav)
         pd.testing.assert_series_equal(res.benchmark_nav, default.benchmark_nav)
         pd.testing.assert_frame_equal(res.trades, default.trades)
-        for nav in (res.nav, res.benchmark_nav, res.twr_nav, res.benchmark_twr_nav):
+        for nav in (res.benchmark_nav, res.benchmark_twr_nav):
             np.testing.assert_allclose(nav, [1000., 998., 1996., 499.])
-        np.testing.assert_allclose(res.daily_returns, [-.002, 1., -.75])
+        for nav in (res.nav, res.twr_nav):  # 99 股 + $8 现金
+            np.testing.assert_allclose(nav, [1000., 998., 1988., 503.])
         self.assertEqual(res.metrics['trade_count'], 1)
         self.assertEqual(res.metrics['contribution_count'], 0)
         self.assertEqual(res.metrics['contributions_usd'], 0.)
         self.assertEqual(res.metrics['total_invested_usd'], 1000.)
-        self.assertAlmostEqual(res.metrics['net_profit_usd'], -501.)
+        self.assertAlmostEqual(res.metrics['net_profit_usd'], -497.)
 
     def test_invalid_monthly_contribution(self):
         for amount in (-1., np.nan, np.inf, -np.inf, 'invalid'):
@@ -329,6 +336,61 @@ class ReminderTests(unittest.TestCase):
         self.assertEqual(late_title, title)  # 标题相同，才能避免重复提醒
         self.assertIn('成交日已经收盘', late)
         self.assertIsNone(self.remind('2027-01-05'))
+
+
+class WholeShareTests(unittest.TestCase):
+    def trade(self, *a, fee=2., rate=.001, band=0.):
+        return rebalance_shares(*a, fee_per_order=fee, rate=rate, band=band)
+
+    def test_random_orders_are_whole_funded_and_conserve_cash(self):
+        rng = np.random.default_rng(0)
+        for _ in range(500):
+            n = rng.integers(1, 6)
+            px, held = rng.uniform(5, 700, n), np.floor(rng.uniform(0, 50, n))
+            cash, w = rng.uniform(0, 5000), rng.dirichlet(np.ones(n)) * rng.uniform(.5, 1)
+            post, left, order = self.trade(held, px, cash, w)
+            np.testing.assert_array_equal(post, np.round(post))
+            np.testing.assert_allclose(post, held + order)
+            self.assertGreaterEqual(left, 0.)
+            self.assertTrue((post >= 0).all())
+            cost = 2 * np.count_nonzero(order) + .001 * np.abs(order * px).sum()
+            self.assertAlmostEqual(cash - (order * px).sum() - cost, left)
+
+    def test_existing_fraction_sold_only_on_exit(self):
+        post, _, order = self.trade([28.8, 4.3], [100., 10.], 0., [0., .9])
+        self.assertAlmostEqual(order[0], -28.8)
+        self.assertEqual(order[1], round(order[1]))
+        self.assertAlmostEqual(post[1] % 1, .3)
+
+    def test_unaffordable_small_target_is_not_an_order_every_time(self):
+        # 目标不足 1 股时视为不持有，不会因“名单变化”反复触发调仓
+        _, _, order = self.trade([10., 0.], [100., 700.], 5., [.97, .03], band=.1)
+        np.testing.assert_array_equal(order, [0., 0.])
+
+    def test_dividends_recovered_and_paid_in_cash(self):
+        dates = pd.bdate_range('2024-01-02', periods=4)
+        close = pd.DataFrame({'QQQ': [10., 10., 9., 9.]}, index=dates)
+        adj = pd.DataFrame({'QQQ': [9., 9., 9., 9.]}, index=dates)  # 第 3 天每股分红约 $1
+        for scale in (1., .5):  # 复权价整体重算不影响分红
+            np.testing.assert_allclose(cash_dividends(adj * scale, close)['QQQ'], [0., 0., 1., 0.])
+        sig = SignalResult(pd.DataFrame({'QQQ': [1.]}, index=dates[:1]), pd.DataFrame())
+        res = run_backtest(Panel(adj, close, close), sig, dict(
+            initial_capital=1000., fee_per_order=0., commission=0., slippage=0.))
+        self.assertAlmostEqual(res.nav.iloc[-1], 1000.)
+        self.assertAlmostEqual(res.metrics['dividends_usd'], 100.)
+
+    def test_plan_matches_engine_and_reports_odd_lots(self):
+        from plan import build_plan
+        px = {'QQQ': 662.52, 'SGOV': 100.46, 'XLV': 179.66}
+        df, s = build_plan({'QQQ': 28.8, 'SGOV': 4.3}, 1000., {'SGOV': .9757, 'XLV': .0243}, px,
+                           fee_per_order=2., rate=.001, band=.1, reserve=100.)
+        row = df.set_index('ticker')
+        self.assertEqual(list(df['side'])[0], '卖出')
+        self.assertEqual((row.loc['QQQ', 'order_shares'], round(row.loc['QQQ', 'odd_lot'], 6)), (28., .8))
+        self.assertTrue((df['order_shares'] % 1 == 0).all())
+        self.assertGreater(s['cash_after'], 50.)
+        with self.assertRaises(ValueError):
+            build_plan({'ABC': 1.}, 0., {'SGOV': 1.}, px, fee_per_order=2., rate=0., band=0.)
 
 
 if __name__ == '__main__':

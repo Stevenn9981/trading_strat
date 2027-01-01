@@ -19,8 +19,8 @@ import market_calendar
 import timefmt
 from backtest import current_holdings
 from data import store, universe
-from execution import rebalance
 from paper import engine as paper_engine, store as paper_store
+from plan import build_plan
 from runner import available_start, default_params, evaluate
 from strategies import ORDER, SPECS, rebalance_dates
 
@@ -85,7 +85,7 @@ def trade_table(trades):
             table[c] = table[c].map(lambda v: f"{v:,.2f}" if pd.notna(v) else "—")
     return table.rename(columns={
         "date": "成交日", "signal_date": "信号日", "ticker": "代码", "side": "方向",
-        "price": "成交复权价", "shares": "份额", "old_weight": "成交前权重", "new_weight": "成交后权重",
+        "price": "成交价", "shares": "股数", "old_weight": "成交前权重", "new_weight": "成交后权重",
         "change": "变动（百分点）", "amount": "成交额 (USD，买正卖负)", "fee_usd": "固定手续费 (USD)",
         "slippage_usd": "滑点 (USD)", "proportional_fee_usd": "附加佣金 (USD)",
     })
@@ -118,7 +118,7 @@ def format_show(df, ren):
         if c in show: show[c] = show[c].map(lambda v: fmt_pct(v) if pd.notna(v) else "-")
     for c in ["目标金额", "最新价", "信号日收盘价"]:
         if c in show: show[c] = show[c].map(lambda v: f"${v:,.2f}" if pd.notna(v) else "-")
-    if "参考股数" in show: show["参考股数"] = show["参考股数"].map(lambda v: f"{v:.2f}" if pd.notna(v) else "-")
+    if "参考股数" in show: show["参考股数"] = show["参考股数"].map(lambda v: f"{v:.0f}" if pd.notna(v) else "-")
     if "综合评分" in show: show["综合评分"] = show["综合评分"].map(lambda v: f"{v:.3f}" if pd.notna(v) else "-")
     if "RSI" in show: show["RSI"] = show["RSI"].map(lambda v: f"{v:.1f}" if pd.notna(v) else "-")
     return show
@@ -148,7 +148,7 @@ def signal_holdings(signal, panel, capital, when):
     out["amount"] = w * float(capital)
     price = panel.close.reindex(index=[when], columns=w.index).iloc[0]
     out["price"] = price
-    out["shares"] = (out["amount"] / out["price"].where(out["price"] > 0)).round(2)
+    out["shares"] = np.floor(out["amount"] / out["price"].where(out["price"] > 0) + 1e-9)
     out = out.reset_index()
     names = cached_universe().set_index("ticker")["company"].to_dict()
     types = cached_universe().set_index("ticker")["asset_type"].to_dict()
@@ -312,7 +312,7 @@ with st.sidebar:
             help="持仓名单不变且所有 ETF 的实际权重与目标权重之差均小于阈值时，整组跳过。"
                  "达到阈值或名单变化即触发调仓；0 表示不设阈值。") / 100
         p["risk_free"] = st.number_input("无风险利率(年化)", 0.0, 0.10, float(d["risk_free"]), 0.005, format="%.3f")
-        st.caption("周期末收盘生成信号，下一交易日收盘成交；调仓间份额不变，权重随价格漂移。"
+        st.caption("周期末收盘生成信号，下一交易日收盘成交；只按整数股成交，调仓间股数不变，权重随价格漂移。"
                    "买卖每只 ETF 各算一笔，首次建仓也计费。佣金和滑点按实际成交金额计，现金不计费。")
 
     p.update({"rebalance_freq": freq, "initial_capital": float(capital),
@@ -391,14 +391,14 @@ st.caption(f"策略实际成交 {m['trade_count']} 笔｜固定手续费 ${m['fi
 with st.expander("页签与设置说明（哪里能改什么）"):
     st.markdown("""
 **三条互不相干的线**：侧栏 = 回测口径（控制主区 KPI 和四个「回测·」页签）；
-`current_holdings.json` = 真实账户的持仓占比（只用于调仓差额试算）；
+`current_holdings.json` = 真实账户的持仓占比（只用于「建议调仓方案」的初始值与持仓标记）；
 「模拟盘」/「历史回放」= 各自独立的账户参数，不影响回测。
 
 | 位置 | 作用 | 可以改 | 不能改 / 不影响 |
 | --- | --- | --- | --- |
 | 侧栏 | 回测口径 | 策略、频率、账户规模、每月追加、回测起止日、基准、策略参数与成本（仅本次会话覆盖） | 不改策略代码、模拟盘或真实账户 |
 | 回测·收益曲线 / 回测·绩效 | 展示回测结果 | 曲线口径、对数坐标 | 结果由侧栏决定 |
-| 回测·当期选股 | 最新 + 历史调仓日目标权重、调仓差额 | 「编辑当前持仓」里的占比与现金比例；历史信号日下拉 | 策略权重只读；金额按侧栏账户规模折算 |
+| 回测·当期选股 | 最新 + 历史调仓日目标权重、建议调仓方案（整数股） | 实际持股数、现金、预留现金；历史信号日下拉 | 策略权重只读；方案只在当前页面有效 |
 | 回测·成交记录 / 数据与状态 / 策略详解 | 历史成交、股票池与数据状态、策略规则与参数 | 无（纯展示） | — |
 | 模拟盘 | 前向逐日推进的纸面账户 | 账户配置（起始日、策略、频率、资金、月供）、建立/重建 | 不改回测；云端改动为临时 |
 | 历史回放 | 假设更早开始的推演 | 起止日、策略、频率、起始持仓、每月追加 | 不改回测与模拟盘，只算一次 |
@@ -488,7 +488,7 @@ with tab2:
     st.markdown("""
     <div class="note">
     Sharpe/Sortino 以年化收益减无风险利率除以年化波动（或下行波动）计算；Calmar = 年化收益 / 最大回撤；
-    换手按实际买卖金额之和除以成交前净值计算并年化。策略使用复权收盘价（含分红再投），现金不计息。
+    换手按实际买卖金额之和除以成交前净值计算并年化。策略按未复权收盘价以整数股成交，分红记入现金、下次调仓再投，现金不计息；基准为碎股、分红再投。
     策略按原定信号、调仓日和阈值成交，入金不单独触发交易。基准首日收盘建仓，有追加入金时再按收盘价增持；
     若当日缺报价，基准现金等到下个有效收盘价再投资。两者所有成交均扣固定手续费、滑点和所设附加佣金，期末不强制卖出。
     </div>""", unsafe_allow_html=True)
@@ -496,7 +496,7 @@ with tab2:
 # ------------------------------------------------------------ 当期选股
 with tab3:
     st.caption("本页只读展示最新与历史调仓日的目标权重，金额按侧栏「账户规模 / 初始本金」折算；"
-               "往下滚动到「当前持仓 → 目标持仓（调仓差额）」，可编辑真实账户的持仓占比并试算买卖差额。")
+               "往下滚动到「建议调仓方案」，填入真实持股数即可得到每只该买卖的整数股数。")
     last_trade = result.trades["date"].max() if not result.trades.empty else "暂无"
     if schedule["signal"] and schedule["execution"]:
         st.info(f"**下次调仓（预计）**：{schedule['signal'].date()} 收盘出信号 → "
@@ -538,7 +538,7 @@ with tab3:
                     f'<b>风险资产 {fmt_pct(risk_w)}</b> · <b>短债/债券 {fmt_pct(bond_w)}</b> · '
                     f'<b>黄金 {fmt_pct(gold_w)}</b> · '
                     f'<b>现金 {fmt_pct(cash_w)}</b>。<br/><span class="note">'
-                    f'目标金额与参考股数按侧栏账户规模折算（参考股数用最新收盘价），均未预扣交易成本，也非实际持仓；'
+                    f'目标金额与参考股数按侧栏账户规模折算（参考股数是应持有的总股数，按最新收盘价向下取整），均未预扣交易成本，也非实际持仓；'
                     f'回测与此处金额试算共用同一口径。'
                     f'</span></div>', unsafe_allow_html=True)
     with c2:
@@ -576,72 +576,57 @@ with tab3:
         st.dataframe(signal_history(signal, result.trades, panel), width="stretch", hide_index=True)
         st.caption("「成交笔数」按信号日的下一交易日收盘成交归集（首次建仓不计入）；0 表示该信号日被阈值跳过或尚无下一交易日成交。")
 
-    st.subheader("当前持仓 → 目标持仓（调仓差额）")
+    st.subheader("建议调仓方案（整数股）")
+    st.caption("填入券商账户里的实际持股数和现金，直接得到每只该买卖多少股。总资产由持股与现金算出，与侧栏账户规模无关；"
+               "整数股规则与回测、回放、模拟盘相同。这里填的内容只在当前页面有效，不会写入仓库。")
     cur_cfg = cfg.load_current_holdings()
-    with st.expander("编辑当前持仓（仅用于本页试算）"):
-        st.caption("默认取自 `current_holdings.json`（初始为持仓截图录入值）。保存后立即影响本页试算与"
-                   "「股票池与数据」的持仓标记。Streamlit Cloud 容器是临时的，重启会回到仓库里的版本；"
-                   "要长期生效，请在 GitHub 网页编辑 `current_holdings.json`，或用下方按钮从模拟盘账簿导入"
-                   "（账簿由每日 Actions 写回仓库）。")
-        edit = pd.DataFrame({"代码": list(cur_cfg["holdings"]),
-                             "权重 (%)": [100 * w for w in cur_cfg["holdings"].values()]})
-        edited = st.data_editor(edit, num_rows="dynamic", width="stretch", hide_index=True,
-                                key="cur_holdings_editor",
-                                column_config={"权重 (%)": st.column_config.NumberColumn(
-                                    "权重 (%)", min_value=0.0, max_value=100.0, format="%.2f")})
-        cash_pct = st.number_input("现金权重 (%)", 0.0, 100.0,
-                                   100 * cur_cfg["cash_weight"], 0.1, key="cur_cash_pct")
-        b1, b2, b3 = st.columns(3)
-        if b1.button("保存当前持仓", key="cur_save"):
-            h = {str(r["代码"]).strip().upper(): float(r["权重 (%)"]) / 100
-                 for _, r in edited.iterrows()
-                 if str(r["代码"]).strip() and pd.notna(r["权重 (%)"]) and float(r["权重 (%)"]) > 0}
-            total = sum(h.values()) + cash_pct / 100
-            if total > 1 + 1e-6:
-                st.error(f"持仓与现金合计 {100 * total:.2f}%，不能超过 100%")
-            elif not h:
-                st.error("至少保留一个持仓")
-            else:
-                cfg.save_current_holdings(h, cash_pct / 100)
-                st.cache_data.clear()
-                st.rerun()
-        if b2.button("恢复默认值", key="cur_reset"):
-            cfg.CURRENT_HOLDINGS_FILE.unlink(missing_ok=True)
-            st.cache_data.clear()
-            st.rerun()
-        if b3.button("从模拟盘账簿导入", key="cur_import"):
-            pstate = paper_store.load_state()
-            if pstate:
-                htab = paper_engine.holdings_table(pstate, panel)
-                nav_now = paper_engine.summary(pstate).get("nav", 0)
-                h = htab.set_index("ticker")["weight"].dropna().to_dict() if len(htab) and nav_now else {}
-                cfg.save_current_holdings({str(k): float(v) for k, v in h.items()},
-                                          float(pstate["cash"]) / nav_now if nav_now else 0.0)
-                st.cache_data.clear()
-                st.rerun()
-            else:
-                st.warning("尚无模拟盘账簿，无法导入。")
-    cur = pd.Series(cur_cfg["holdings"], name="当前权重")
-    cash_cur = cur_cfg["cash_weight"]
-    tgt = hold.set_index("ticker")["weight"].rename("目标权重")
-    diff = pd.concat([cur, tgt], axis=1).fillna(0.0)
-    _, _, orders = rebalance(diff["当前权重"].to_numpy() * capital, cash_cur * capital,
-                             diff["目标权重"].to_numpy(), fee_per_order=p["fee_per_order"],
-                             rate=p["commission"] + p["slippage"], band=p["rebalance_band"])
-    diff["试算成交额 (USD)"] = orders
-    diff.loc["现金"] = [cash_cur, cash_w, np.nan]
-    diff["目标差（百分点）"] = (diff["目标权重"] - diff["当前权重"]) * 100
-    for c in ["当前权重", "目标权重"]:
-        diff[c] = diff[c].map(fmt_pct)
-    diff["目标差（百分点）"] = diff["目标差（百分点）"].map(lambda v: f"{v:+.2f}")
-    diff["试算成交额 (USD)"] = diff["试算成交额 (USD)"].map(lambda v: f"{v:+,.2f}" if pd.notna(v) else "—")
-    st.dataframe(diff.rename_axis("标的").reset_index(), width="stretch", hide_index=True)
-    buy, sell = orders[orders > 0].sum(), -orders[orders < 0].sum()
-    order_count = np.count_nonzero(orders)
-    st.caption(f"按侧栏账户规模 ${capital:,.0f} 与当前持仓配置（可在本节上方编辑）折算，非回测成交："
-               f"买入 ${buy:,.2f}、卖出 ${sell:,.2f}，共 {order_count} 笔；"
-               f"固定手续费 ${order_count * p['fee_per_order']:,.2f}，滑点 ${(buy + sell) * p['slippage']:,.2f}，"
-               f"附加佣金 ${(buy + sell) * p['commission']:,.2f}。已考虑调仓阈值及可用现金；现金本身不是订单。")
+    last_close = panel.close.iloc[-1]
+    if "plan_rows" not in st.session_state:
+        st.session_state.plan_rows = pd.DataFrame({
+            "代码": list(cur_cfg["holdings"]),
+            "持股数": [round(float(capital) * w / float(last_close[t]), 1) if t in last_close else 0.0
+                    for t, w in cur_cfg["holdings"].items()]})
+        st.session_state.plan_cash = round(float(capital) * cur_cfg["cash_weight"], 2)
+    pc1, pc2 = st.columns([3, 2])
+    with pc1:
+        edited = st.data_editor(
+            st.session_state.plan_rows, num_rows="dynamic", width="stretch", hide_index=True, key="plan_editor",
+            column_config={"持股数": st.column_config.NumberColumn("持股数（可填小数）", min_value=0.0, format="%.4f")})
+        st.caption("初始值按仓库里的持仓比例和侧栏账户规模估算，**请改成券商显示的实际数字**。")
+    with pc2:
+        plan_cash = st.number_input("可用现金 (USD)", min_value=0.0, step=100.0, key="plan_cash")
+        reserve = st.number_input("预留现金 (USD)", min_value=0.0, value=100.0, step=50.0, key="plan_reserve",
+                                  help="防止收盘价上涨导致买单资金不足；填 0 表示尽量买满。")
+    rows = edited.dropna(subset=["代码", "持股数"])
+    codes = rows["代码"].astype(str).str.strip().str.upper()
+    held_now = rows["持股数"].astype(float).groupby(codes).sum().drop("", errors="ignore").to_dict()
+    try:
+        plan_df, ps = build_plan(held_now, plan_cash, signal.weights.iloc[-1].to_dict(), last_close.to_dict(),
+                                 fee_per_order=p["fee_per_order"], rate=p["commission"] + p["slippage"],
+                                 band=p["rebalance_band"], reserve=reserve)
+    except ValueError as exc:
+        st.error(f"无法生成方案：{exc}")
+    else:
+        if ps["orders"]:
+            st.markdown("**" + "；".join(
+                f"{r.side} {r.ticker} {r.order_shares:.0f} 股" + (f" + 零头 {r.odd_lot:.4g} 股" if r.odd_lot else "")
+                for r in plan_df[plan_df["side"] != "不动"].itertuples()) + "**")
+        else:
+            st.success(f"现有持仓与目标的偏差都在 {100 * p['rebalance_band']:g} 个百分点以内，或差额不足 1 股，本次不用调仓。")
+        st.dataframe(pd.DataFrame({
+            "操作": plan_df["side"], "代码": plan_df["ticker"],
+            "下单股数": plan_df["order_shares"].map("{:.0f}".format),
+            "另卖零头": plan_df["odd_lot"].map(lambda v: f"{v:.4g}" if v else "—"),
+            "现有股数": plan_df["held"].map("{:.4g}".format), "调仓后股数": plan_df["post"].map("{:.4g}".format),
+            "参考价": plan_df["price"].map("${:,.2f}".format), "预计金额": plan_df["amount"].map("${:,.0f}".format),
+            "目标权重": plan_df["target_weight"].map(fmt_pct), "调仓后权重": plan_df["post_weight"].map(fmt_pct),
+        }), width="stretch", hide_index=True)
+        st.caption(f"总资产约 ${ps['total']:,.0f}；卖出 ${ps['sell']:,.0f}、买入 ${ps['buy']:,.0f}，共 {ps['orders']} 笔，"
+                   f"扣除费用后约剩现金 ${ps['cash_after']:,.0f}。参考价为 {panel.dates[-1].date()} 收盘价；"
+                   "卖出成交后，请把持股数和现金改成最新数字，再按更新后的股数买入。")
+        if any(n % 1 for n in held_now.values()):
+            st.caption("清仓的标的会连零头一起卖出：整数部分可用收盘市价单，零头通常要用普通市价单。"
+                       "继续持有的标的保留原有零头，只买卖整数股。")
 
     st.subheader("回测最近一次实际成交")
     if not result.trades.empty:
@@ -769,7 +754,7 @@ STRATEGY_GUIDES = {
                    "vol_window", "momentum_vol_window", "target_vol", "risk_months",
                    "off_season_exposure", "gold_share", "gold_ma", "min_history", "max_ann_vol",
                    "max_weight", "buffer_mult"],
-        "notes": "默认窗口（2023-01-03 至 2026-12-31，每月入金 $1000）年化 27.28%、最大回撤 -6.68%、Sharpe 2.33、Calmar 4.09、177 笔；费用加倍 26.31% / -6.74%，双周 24.16% / -8.13%，22 年长历史 9.22% / -22.68%。黄金趋势过滤是看到 2026 年黄金下跌后才加的，近四年的改善带事后成分；22 年里它让回撤由 -23.77% 略收窄到 -22.68%、年化由 9.59% 降到 9.22%，作用是控制风险而非提高收益。黄金的波动与回撤接近股票，不算防御资产。日历与状态开关有样本内拟合风险；目标波动是仓位缩放依据，不是亏损上限。默认月度检查，10 个百分点阈值会跳过小幅漂移。",
+        "notes": "默认窗口（2023-01-03 至 2026-12-31，每月入金 $1000）年化 27.22%、最大回撤 -6.66%、Sharpe 2.33、Calmar 4.09、175 笔；费用加倍 26.25% / -6.72%，双周 24.06% / -8.11%，22 年长历史 9.28% / -22.68%。黄金趋势过滤是看到 2026 年黄金下跌后才加的，近四年的改善带事后成分；22 年里（改整数股之前的对比）它让回撤由 -23.77% 略收窄到 -22.68%、年化由 9.59% 降到 9.22%，作用是控制风险而非提高收益。黄金的波动与回撤接近股票，不算防御资产。日历与状态开关有样本内拟合风险；目标波动是仓位缩放依据，不是亏损上限。默认月度检查，10 个百分点阈值会跳过小幅漂移。",
     },
     "adaptive_growth": {
         "intro": "控波族的中等暴露版本：状态自适应混合 + 日历暴露 + 下行波动预算 + 带均线过滤的黄金配置，"
@@ -789,7 +774,7 @@ STRATEGY_GUIDES = {
                    "short_window", "short_weight", "target_hold", "risk_months",
                    "off_season_exposure", "gold_share", "gold_ma", "min_history", "max_ann_vol",
                    "max_weight", "buffer_mult"],
-        "notes": "15% 回撤约束只要求最近五年。默认窗口（2023-01-03 至 2026-12-31，每月入金 $1000）年化 47.67%、最大回撤 -10.64%、期末 $282,342、Sharpe 2.45、Calmar 4.48、156 笔；最近五年全窗口 36.53% / -10.63%，费用加倍 45.79% / -10.79%，双周 38.09% / -10.95%，22 年长历史 13.59% / -31.06%（不受本约束覆盖）。黄金趋势过滤是看到 2026 年黄金下跌后才加的，近四年的改善带事后成分；22 年里它让回撤由 -31.58% 略收窄到 -31.06%、年化由 13.77% 降到 13.59%，作用是控制风险而非提高收益。黄金的波动与回撤接近股票，不算防御资产。牛市不开核心腿使策略更依赖动量腿，参数多在近几年行情上选出，样本内拟合风险仍在；下行波动预算不是亏损上限。",
+        "notes": "15% 回撤约束只要求最近五年。默认窗口（2023-01-03 至 2026-12-31，每月入金 $1000）年化 47.61%、最大回撤 -10.58%、期末 $281,923、Sharpe 2.45、Calmar 4.50、156 笔；最近五年全窗口 36.47% / -10.59%，费用加倍 45.74% / -10.71%，双周 38.00% / -10.96%，22 年长历史 13.64% / -31.07%（不受本约束覆盖）。黄金趋势过滤是看到 2026 年黄金下跌后才加的，近四年的改善带事后成分；22 年里（改整数股之前的对比）它让回撤由 -31.58% 略收窄到 -31.06%、年化由 13.77% 降到 13.59%，作用是控制风险而非提高收益。黄金的波动与回撤接近股票，不算防御资产。牛市不开核心腿使策略更依赖动量腿，参数多在近几年行情上选出，样本内拟合风险仍在；下行波动预算不是亏损上限。",
     },
 }
 
@@ -799,11 +784,11 @@ def repro_steps(key: str) -> list:
     freq = "ME（每月最后一个交易日）" if d["rebalance_freq"] == "ME" else "2W（双周桶最后一个交易日）"
     band = 100 * d["rebalance_band"]
     return [
-        "**数据**：`data_cache/panel_adj_close.parquet`，50 只 ETF 的复权收盘价，留 ≥ 252 个交易日预热。",
+        "**数据**：`data_cache/panel_adj_close.parquet`，50 只 ETF 的复权收盘价用于生成信号，留 ≥ 252 个交易日预热；成交与估值用 `panel_close.parquet` 的未复权收盘价。",
         f"**日历**：`rebalance_dates(panel.dates, freq)`，当前默认 `{freq}`；ME 按 (年,月) 分组取最后一个交易日，2W 按 (ISO 年, (ISO 周号−1)//2) 分桶取最后一个交易日。",
         "**算信号**：每个信号日 T 收盘后，只用 ≤ T 的数据按上面的规则算目标权重；面板最后一天的临时信号不成交。",
         f"**成交**：T+1 收盘按目标权重调仓，每笔 $2 固定费 + 单边 0.10% 滑点（`fee_per_order`={d['fee_per_order']:g}、`slippage`={d['slippage']:g}）；权重偏差阈值 {band:g} 个百分点，名单不变且偏差未达阈值时整次跳过；缺报价或资金不足也不硬性成交。",
-        "**持有**：两次成交之间份额不变、权重随价格漂移；买入资金不足按比例缩量，现金不计息。",
+        "**持有**：只按整数股成交，目标股数向下取整；两次成交之间股数不变、分红记入现金；买入资金不足时缩减股数，现金不计息。",
         "**核对**：界面「当期选股」看最新目标、「调仓记录」看已成交；命令行用 `python daily_update.py --report-only` 或 `runner.evaluate(key, overrides)` 复算。",
     ]
 
@@ -852,8 +837,8 @@ with tab7:
                    f"滑点 {fmt_pct(paper_params['slippage'])}，附加佣金 {fmt_pct(paper_params['commission'])}，"
                    f"调仓阈值 {100 * paper_params['rebalance_band']:g} 个百分点。"
                    "周期末信号在下一交易日收盘评估，未成交不收费。")
-    st.caption("模拟盘使用复权收盘价，现金不计息。此处 QQQ 仅为不扣建仓成本的持有对照；"
-               "“起始持仓不动”保持开户时的份额与现金，若以全现金开户则始终持有现金。"
+    st.caption("模拟盘按未复权收盘价以整数股成交，分红记入现金，现金不计息。此处 QQQ 仅为不扣建仓成本的持有对照；"
+               "“起始持仓不动”保持开户时的股数与现金（分红留作现金），若以全现金开户则始终持有现金。"
                "二者不是回测页扣除建仓费的基准。")
 
     if state is None:
@@ -908,10 +893,10 @@ with tab7:
                 for c in ["shares", "price", "value", "net_bought", "cost_basis", "pnl"]:
                     hshow[c] = hshow[c].round(2)
                 st.dataframe(hshow.rename(columns={
-                    "ticker": "代码", "shares": "份额", "price": "复权价", "value": "市值",
+                    "ticker": "代码", "shares": "股数", "price": "收盘价", "value": "市值",
                     "weight": "权重", "net_bought": "净买入", "cost_basis": "成本基准",
                     "pnl": "浮动盈亏"}), width="stretch", hide_index=True)
-            st.caption(f"现金 ${state['cash']:,.2f}；成交价按复权价计（含分红再投）。")
+            st.caption(f"现金 ${state['cash']:,.2f}；累计分红 ${state['dividends']:,.2f} 已记入现金。")
         with c2:
             st.markdown("**交易流水（最近 200 笔）**")
             tr = pd.DataFrame(state["trades"])
@@ -1057,7 +1042,7 @@ with tab8:
                     for col in ["shares", "price", "value", "pnl"]:
                         hshow[col] = hshow[col].round(2)
                     st.dataframe(hshow[["ticker", "shares", "price", "value", "weight", "pnl"]].rename(columns={
-                        "ticker": "代码", "shares": "份额", "price": "复权价",
+                        "ticker": "代码", "shares": "股数", "price": "收盘价",
                         "value": "市值", "weight": "权重", "pnl": "浮动盈亏"}),
                         width="stretch", hide_index=True)
             with h2:

@@ -116,9 +116,9 @@ if ([...sel.options].some(o => o.value === 'vol_target_alpha|ME')) sel.value = '
 function renderHoldings() {
   const s = (R[scene] || {})[sel.value] || {};
   const rows = (s.holdings || []).map(h => '<tr><td>' + esc(h.ticker) + '</td><td>' + fmtPct(h.weight) +
-    '</td><td>' + fmtUsd(h.amount) + '</td><td>' + fmtNum(h.price) + '</td><td>' + fmtNum(h.shares) + '</td></tr>').join('');
+    '</td><td>' + fmtUsd(h.amount) + '</td><td>' + fmtNum(h.price) + '</td><td>' + fmtNum(h.shares, 0) + '</td></tr>').join('');
   document.getElementById('holdingsTable').innerHTML =
-    '<thead><tr><th>代码</th><th>目标权重</th><th>参考金额</th><th>参考价</th><th>参考份额</th></tr></thead><tbody>' +
+    '<thead><tr><th>代码</th><th>目标权重</th><th>参考金额</th><th>参考价</th><th>参考股数</th></tr></thead><tbody>' +
     (rows || '<tr><td colspan="5">暂无持仓数据</td></tr>') + '</tbody>';
 }
 

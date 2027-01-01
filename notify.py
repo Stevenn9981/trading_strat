@@ -85,7 +85,7 @@ def reminder(panel, evaluate) -> Optional[Tuple[str, str]]:
         band = 100 * float(SPECS[key].defaults["rebalance_band"])
         lines += [f"### {SPECS[key].badge}：{SPECS[key].name}", "", *_table(w.iloc[-1], w.iloc[-2]), "",
                   f"如果没有标的需要新买或清仓，且现有持仓与目标的偏差都在 {band:g}pp 以内，可以不动。", ""]
-    lines += ["---", "目标由历史规则算出，不保证收益；下单前请核对网页「回测·当期选股」。",
+    lines += ["---", "目标由历史规则算出，不保证收益；具体买卖股数见网页「回测·当期选股 → 建议调仓方案」。",
               "处理完后关闭本 Issue 即可。"]
     return f"{REMIND} {signal.date()}：{trade.date()} 收盘成交", "\n".join(lines)
 
